@@ -7,28 +7,36 @@ use crate::types::{ArtistInfo, DiscographyItem};
 
 pub async fn get_artist_info(client: &BandcampClient, url: &str) -> Result<ArtistInfo> {
     let html_str = client.get(url).await?;
-    let document = Html::parse_document(&html_str);
 
-    let band_data = extract_json_attr(&document, "data-band");
+    // Parse in a block so `document` (non-Send) is dropped before any further .await
+    let (name, location, description, image_url, discography, needs_music_page) = {
+        let document = Html::parse_document(&html_str);
 
-    let name = band_data
-        .as_ref()
-        .and_then(|d| d["name"].as_str().map(|s| s.to_string()))
-        .or_else(|| select_text(&document, "#band-name-location .title"))
-        .unwrap_or_else(|| "Unknown".to_string());
+        let band_data = extract_json_attr(&document, "data-band");
 
-    let location = select_text(&document, "#band-name-location .location");
-    let description = select_text(&document, "p.bio-text");
-    let image_url = crate::scrape::select_attr(&document, ".band-photo", "src");
+        let name = band_data
+            .as_ref()
+            .and_then(|d| d["name"].as_str().map(|s| s.to_string()))
+            .or_else(|| select_text(&document, "#band-name-location .title"))
+            .unwrap_or_else(|| "Unknown".to_string());
 
-    let discography = parse_discography(&document, url);
+        let location = select_text(&document, "#band-name-location .location");
+        let description = select_text(&document, "p.bio-text");
+        let image_url = crate::scrape::select_attr(&document, ".band-photo", "src");
 
-    // If no discography found, try the /music page
-    let discography = if discography.is_empty() {
+        let discography = parse_discography(&document, url);
+        let needs_music = discography.is_empty();
+
+        (name, location, description, image_url, discography, needs_music)
+    };
+
+    // If no discography found, try the /music page (document is dropped so this .await is safe)
+    let discography = if needs_music_page {
         let music_url = format!("{}/music", url.trim_end_matches('/'));
         if let Ok(music_html) = client.get(&music_url).await {
             let music_doc = Html::parse_document(&music_html);
-            parse_discography(&music_doc, url)
+            let result = parse_discography(&music_doc, url);
+            if result.is_empty() { discography } else { result }
         } else {
             discography
         }

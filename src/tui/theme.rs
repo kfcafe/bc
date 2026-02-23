@@ -1,17 +1,23 @@
 use ratatui::style::{Color, Modifier, Style};
 
-// ── Brand Colors ──────────────────────────────────────────
-pub const CYAN: Color = Color::Rgb(0, 200, 220);
-pub const PINK: Color = Color::Rgb(255, 100, 130);
-pub const GOLD: Color = Color::Rgb(255, 200, 60);
-pub const GREEN: Color = Color::Rgb(100, 220, 120);
-pub const DIM: Color = Color::Rgb(100, 100, 110);
-pub const BG_HIGHLIGHT: Color = Color::Rgb(40, 42, 54);
-pub const BG_POPUP: Color = Color::Rgb(30, 30, 40);
-pub const WHITE: Color = Color::Rgb(220, 220, 230);
-pub const RED: Color = Color::Rgb(255, 85, 85);
+// ── Palette ───────────────────────────────────────────────
+// High-contrast palette optimized for dark terminal backgrounds.
+// Primary text is near-white, secondary is mid-gray, accents pop.
+
+pub const CYAN: Color = Color::Rgb(80, 220, 240);
+pub const PINK: Color = Color::Rgb(255, 120, 150);
+pub const GOLD: Color = Color::Rgb(255, 210, 90);
+pub const GREEN: Color = Color::Rgb(120, 230, 140);
+pub const BLUE: Color = Color::Rgb(130, 170, 255);
+pub const DIM: Color = Color::Rgb(140, 145, 155);
+pub const FAINT: Color = Color::Rgb(80, 85, 95);
+pub const BG_HIGHLIGHT: Color = Color::Rgb(50, 55, 70);
+pub const BG_POPUP: Color = Color::Rgb(32, 34, 46);
+pub const WHITE: Color = Color::Rgb(240, 240, 248);
+pub const RED: Color = Color::Rgb(255, 100, 100);
 
 // ── Semantic Styles ───────────────────────────────────────
+
 pub fn title() -> Style {
     Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
 }
@@ -21,11 +27,11 @@ pub fn title_inactive() -> Style {
 }
 
 pub fn border_active() -> Style {
-    Style::default().fg(CYAN)
+    Style::default().fg(BLUE)
 }
 
 pub fn border_inactive() -> Style {
-    Style::default().fg(DIM)
+    Style::default().fg(FAINT)
 }
 
 pub fn highlight() -> Style {
@@ -48,11 +54,11 @@ pub fn status() -> Style {
 }
 
 pub fn search_active() -> Style {
-    Style::default().fg(GOLD)
+    Style::default().fg(GOLD).add_modifier(Modifier::BOLD)
 }
 
 pub fn now_playing() -> Style {
-    Style::default().fg(GREEN)
+    Style::default().fg(GREEN).add_modifier(Modifier::BOLD)
 }
 
 pub fn now_playing_paused() -> Style {
@@ -64,7 +70,7 @@ pub fn error() -> Style {
 }
 
 pub fn tag() -> Style {
-    Style::default().fg(CYAN)
+    Style::default().fg(BLUE)
 }
 
 pub fn track_number() -> Style {
@@ -76,7 +82,7 @@ pub fn track_streamable() -> Style {
 }
 
 pub fn track_locked() -> Style {
-    Style::default().fg(DIM)
+    Style::default().fg(FAINT)
 }
 
 pub fn duration() -> Style {
@@ -84,11 +90,11 @@ pub fn duration() -> Style {
 }
 
 pub fn progress_bar_filled() -> Style {
-    Style::default().fg(CYAN)
+    Style::default().fg(CYAN).bg(FAINT)
 }
 
 pub fn progress_bar_empty() -> Style {
-    Style::default().fg(DIM)
+    Style::default().fg(FAINT)
 }
 
 pub fn help_key() -> Style {
@@ -104,9 +110,15 @@ pub fn help_section() -> Style {
 }
 
 pub fn tab_active() -> Style {
-    Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
+    Style::default()
+        .fg(CYAN)
+        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
 }
 
 pub fn tab_inactive() -> Style {
     Style::default().fg(DIM)
+}
+
+pub fn loading() -> Style {
+    Style::default().fg(GOLD).add_modifier(Modifier::ITALIC)
 }

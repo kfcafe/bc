@@ -644,6 +644,11 @@ impl App {
                 Span::styled(&self.search_input, theme::search_active()),
                 Span::styled("█", theme::search_active()),
             ])
+        } else if self.loading {
+            Line::from(vec![
+                Span::styled("  ⟳ ", theme::loading()),
+                Span::styled(&self.status_msg, theme::loading()),
+            ])
         } else {
             Line::from(Span::styled(
                 format!("  {}", self.status_msg),

@@ -1,9 +1,8 @@
 use std::time::Duration;
 
-use crate::scrape;
 use crate::types::Album;
 
-use super::app::App;
+use super::app::{App, HomeTab};
 use super::queue::QueueItem;
 
 impl App {
@@ -19,14 +18,15 @@ impl App {
                 self.status_msg = "⏸ Paused".to_string();
                 self.cached_paused = Some(true);
             }
-        } else if let Some(url) = self.get_selected_url_for_play() {
-            self.pending_play = Some(url);
+        } else {
+            // Nothing playing — try to play selected item
+            if let Some(url) = self.get_selected_url_for_play() {
+                self.pending_play = Some(url);
+            }
         }
     }
 
-    /// Get selected URL without borrowing through key handler helpers.
     fn get_selected_url_for_play(&self) -> Option<String> {
-        use super::app::HomeTab;
         match self.home_tab {
             HomeTab::Daily => {
                 let idx = self.daily_state.selected()?;
@@ -104,104 +104,6 @@ impl App {
         }
     }
 
-    pub(super) async fn play_url(&mut self, url: &str) {
-        self.status_msg = format!("Loading: {}…", url);
-
-        if let Ok(album) = scrape::album::get_album_info(&self.client, url).await {
-            let streamable: Vec<_> = album
-                .tracks
-                .iter()
-                .filter(|t| t.stream_url.is_some())
-                .collect();
-
-            if streamable.is_empty() {
-                self.status_msg = "No streamable tracks".to_string();
-                return;
-            }
-
-            let track = &streamable[0];
-            let title = format!("{} — {}", track.name, album.artist.name);
-            match self
-                .player
-                .play(track.stream_url.as_ref().unwrap(), Some(&title))
-            {
-                Ok(_) => {
-                    self.status_msg = format!("▶ {}", title);
-                    self.now_playing_title = Some(title);
-                }
-                Err(e) => self.status_msg = format!("Play error: {}", e),
-            }
-            return;
-        }
-
-        if let Ok(track) = scrape::track::get_track_info(&self.client, url).await {
-            if let Some(ref stream) = track.stream_url {
-                let artist = track
-                    .artist
-                    .as_ref()
-                    .map(|a| a.name.as_str())
-                    .unwrap_or("Unknown");
-                let title = format!("{} — {}", track.name, artist);
-                match self.player.play(stream, Some(&title)) {
-                    Ok(_) => {
-                        self.status_msg = format!("▶ {}", title);
-                        self.now_playing_title = Some(title);
-                    }
-                    Err(e) => self.status_msg = format!("Play error: {}", e),
-                }
-            } else {
-                self.status_msg = "No stream available".to_string();
-            }
-            return;
-        }
-
-        self.status_msg = format!("Could not play: {}", url);
-    }
-
-    pub(super) async fn load_album_detail(&mut self, url: &str) {
-        use super::app::View;
-        use ratatui::widgets::ListState;
-
-        self.status_msg = "Loading album…".to_string();
-        match scrape::album::get_album_info(&self.client, url).await {
-            Ok(album) => {
-                let track_count = album.tracks.len();
-                self.detail_album = Some(album);
-                self.detail_track_state = ListState::default();
-                if track_count > 0 {
-                    self.detail_track_state.select(Some(0));
-                }
-                self.push_view(View::AlbumDetail);
-                self.status_msg = "Enter play track · a queue album · Esc back".to_string();
-            }
-            Err(e) => {
-                self.status_msg = format!("Album error: {}", e);
-            }
-        }
-    }
-
-    pub(super) async fn load_artist_detail(&mut self, url: &str) {
-        use super::app::View;
-        use ratatui::widgets::ListState;
-
-        self.status_msg = "Loading artist…".to_string();
-        match scrape::artist::get_artist_info(&self.client, url).await {
-            Ok(info) => {
-                let disco_count = info.discography.len();
-                self.detail_artist = Some(info);
-                self.detail_disco_state = ListState::default();
-                if disco_count > 0 {
-                    self.detail_disco_state.select(Some(0));
-                }
-                self.push_view(View::ArtistDetail);
-                self.status_msg = "Enter open album · Esc back".to_string();
-            }
-            Err(e) => {
-                self.status_msg = format!("Artist error: {}", e);
-            }
-        }
-    }
-
     pub(super) fn update_playback_cache(&mut self) {
         if self.now_playing_title.is_none() {
             return;
@@ -216,6 +118,7 @@ impl App {
             self.cached_duration = np.duration;
             self.cached_paused = Some(np.paused);
 
+            // Auto-advance queue when track ends
             if let (Some(pos), Some(dur)) = (np.position, np.duration) {
                 if dur > 0.0 && pos >= dur - 0.5 && self.queue.has_next() {
                     self.play_next_in_queue();

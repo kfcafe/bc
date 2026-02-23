@@ -2,6 +2,7 @@ use anyhow::Result;
 use reqwest::{cookie::Jar, Client, Url};
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub struct BandcampClient {
     http: Client,
     #[allow(dead_code)]

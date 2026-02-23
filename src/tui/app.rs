@@ -3,6 +3,7 @@ use crossterm::event::{self, Event, KeyCode};
 use ratatui::prelude::*;
 use ratatui::widgets::ListState;
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
 
 use crate::client::BandcampClient;
 use crate::config;
@@ -82,6 +83,18 @@ pub(super) enum InputMode {
     FilterSort,
 }
 
+// ── Background Task Results ───────────────────────────────
+
+enum AsyncResult {
+    AlbumLoaded(Result<Album>),
+    ArtistLoaded(Result<ArtistInfo>),
+    SearchDone(String, Result<crate::types::SearchResults>),
+    DiscoverDone(Result<crate::types::DiscoverResult>),
+    QueueAlbum(Result<Album>),
+    PlayAlbum(Result<Album>, String),
+    PlayTrack(Result<crate::types::Track>, String),
+}
+
 // ── App State ─────────────────────────────────────────────
 
 pub(super) struct App {
@@ -136,10 +149,15 @@ pub(super) struct App {
     pub(super) cached_duration: Option<f64>,
     pub(super) cached_paused: Option<bool>,
 
-    // Pending async actions
+    // Pending async actions (set by key handlers, consumed by main loop)
     pub(super) pending_play: Option<String>,
     pub(super) pending_album_url: Option<String>,
     pub(super) pending_artist_url: Option<String>,
+
+    // Background task channel
+    async_tx: mpsc::UnboundedSender<AsyncResult>,
+    async_rx: mpsc::UnboundedReceiver<AsyncResult>,
+    pub(super) loading: bool,
 
     // g-key prefix for gg
     pub(super) g_pressed: bool,
@@ -151,6 +169,7 @@ impl App {
     pub(super) fn new() -> Result<Self> {
         let cookie = config::get_cookie();
         let client = BandcampClient::new(cookie.as_deref())?;
+        let (async_tx, async_rx) = mpsc::unbounded_channel();
         Ok(Self {
             view_stack: vec![View::Home],
             input_mode: InputMode::Normal,
@@ -197,6 +216,10 @@ impl App {
             pending_album_url: None,
             pending_artist_url: None,
 
+            async_tx,
+            async_rx,
+            loading: false,
+
             g_pressed: false,
 
             should_quit: false,
@@ -217,7 +240,212 @@ impl App {
         }
     }
 
-    // ── Data Loading ──────────────────────────────────────
+    // ── Background Task Spawning ──────────────────────────
+
+    fn spawn_album_load(&self, url: String) {
+        let client = self.client.clone();
+        let tx = self.async_tx.clone();
+        tokio::spawn(async move {
+            let result = scrape::album::get_album_info(&client, &url).await;
+            let _ = tx.send(AsyncResult::AlbumLoaded(result));
+        });
+    }
+
+    fn spawn_artist_load(&self, url: String) {
+        let client = self.client.clone();
+        let tx = self.async_tx.clone();
+        tokio::spawn(async move {
+            let result = scrape::artist::get_artist_info(&client, &url).await;
+            let _ = tx.send(AsyncResult::ArtistLoaded(result));
+        });
+    }
+
+    fn spawn_search(&self, query: String) {
+        let client = self.client.clone();
+        let tx = self.async_tx.clone();
+        let q = query.clone();
+        tokio::spawn(async move {
+            let result = scrape::search::search(&client, &q, "all", 1).await;
+            let _ = tx.send(AsyncResult::SearchDone(query, result));
+        });
+    }
+
+    fn spawn_discover_refresh(&self) {
+        let genre = if self.discover_genre_idx == 0 {
+            None
+        } else {
+            self.discover_options.as_ref().and_then(|opts| {
+                opts.genres
+                    .get(self.discover_genre_idx - 1)
+                    .map(|g| g.value.clone())
+            })
+        };
+        let sort = self
+            .discover_options
+            .as_ref()
+            .and_then(|opts| {
+                opts.sort_bys
+                    .get(self.discover_sort_idx)
+                    .map(|s| s.value.clone())
+            })
+            .unwrap_or_else(|| "top".to_string());
+
+        let params = DiscoverParams {
+            genre,
+            sort_by: Some(sort),
+            ..Default::default()
+        };
+
+        let client = self.client.clone();
+        let tx = self.async_tx.clone();
+        tokio::spawn(async move {
+            let result = scrape::discover::discover(&client, &params).await;
+            let _ = tx.send(AsyncResult::DiscoverDone(result));
+        });
+    }
+
+    fn spawn_queue_album(&self, url: String) {
+        let client = self.client.clone();
+        let tx = self.async_tx.clone();
+        tokio::spawn(async move {
+            let result = scrape::album::get_album_info(&client, &url).await;
+            let _ = tx.send(AsyncResult::QueueAlbum(result));
+        });
+    }
+
+    pub(super) fn spawn_play_url(&self, url: String) {
+        let client = self.client.clone();
+        let tx = self.async_tx.clone();
+        let u = url.clone();
+        tokio::spawn(async move {
+            // Try album first
+            let album_result = scrape::album::get_album_info(&client, &u).await;
+            if album_result.is_ok() {
+                let _ = tx.send(AsyncResult::PlayAlbum(album_result, u));
+                return;
+            }
+            // Fall back to track
+            let track_result = scrape::track::get_track_info(&client, &u).await;
+            let _ = tx.send(AsyncResult::PlayTrack(track_result, u));
+        });
+    }
+
+    // ── Process Background Results ────────────────────────
+
+    fn process_async_results(&mut self) {
+        while let Ok(result) = self.async_rx.try_recv() {
+            self.loading = false;
+            match result {
+                AsyncResult::AlbumLoaded(Ok(album)) => {
+                    let track_count = album.tracks.len();
+                    self.detail_album = Some(album);
+                    self.detail_track_state = ListState::default();
+                    if track_count > 0 {
+                        self.detail_track_state.select(Some(0));
+                    }
+                    self.push_view(View::AlbumDetail);
+                    self.status_msg = "Enter play · a queue album · Esc back".to_string();
+                }
+                AsyncResult::AlbumLoaded(Err(e)) => {
+                    self.status_msg = format!("Album error: {}", e);
+                }
+                AsyncResult::ArtistLoaded(Ok(info)) => {
+                    let disco_count = info.discography.len();
+                    self.detail_artist = Some(info);
+                    self.detail_disco_state = ListState::default();
+                    if disco_count > 0 {
+                        self.detail_disco_state.select(Some(0));
+                    }
+                    self.push_view(View::ArtistDetail);
+                    self.status_msg = "Enter open album · Esc back".to_string();
+                }
+                AsyncResult::ArtistLoaded(Err(e)) => {
+                    self.status_msg = format!("Artist error: {}", e);
+                }
+                AsyncResult::SearchDone(query, Ok(results)) => {
+                    let count = results.items.len();
+                    self.search_results = results.items;
+                    self.showing_search = true;
+                    self.home_tab = HomeTab::Discover;
+                    self.search_state = ListState::default();
+                    if !self.search_results.is_empty() {
+                        self.search_state.select(Some(0));
+                    }
+                    self.status_msg = format!("{} results for \"{}\"", count, query);
+                }
+                AsyncResult::SearchDone(_, Err(e)) => {
+                    self.status_msg = format!("Search error: {}", e);
+                }
+                AsyncResult::DiscoverDone(Ok(result)) => {
+                    self.discover_items = result.items;
+                    self.discover_state.select(if self.discover_items.is_empty() {
+                        None
+                    } else {
+                        Some(0)
+                    });
+                    let genre_label = self.current_genre_label();
+                    let sort_label = self.current_sort_label();
+                    self.status_msg = format!("Discover: {} / {}", genre_label, sort_label);
+                }
+                AsyncResult::DiscoverDone(Err(e)) => {
+                    self.status_msg = format!("Discover error: {}", e);
+                }
+                AsyncResult::QueueAlbum(Ok(album)) => {
+                    self.enqueue_album(album);
+                }
+                AsyncResult::QueueAlbum(Err(_)) => {
+                    self.status_msg = "Could not queue that URL".to_string();
+                }
+                AsyncResult::PlayAlbum(Ok(album), _url) => {
+                    let streamable: Vec<_> = album
+                        .tracks
+                        .iter()
+                        .filter(|t| t.stream_url.is_some())
+                        .collect();
+                    if streamable.is_empty() {
+                        self.status_msg = "No streamable tracks".to_string();
+                        return;
+                    }
+                    let track = &streamable[0];
+                    let title = format!("{} — {}", track.name, album.artist.name);
+                    match self
+                        .player
+                        .play(track.stream_url.as_ref().unwrap(), Some(&title))
+                    {
+                        Ok(_) => {
+                            self.status_msg = format!("▶ {}", title);
+                            self.now_playing_title = Some(title);
+                        }
+                        Err(e) => self.status_msg = format!("Play error: {}", e),
+                    }
+                }
+                AsyncResult::PlayAlbum(Err(_), _) | AsyncResult::PlayTrack(Err(_), _) => {
+                    self.status_msg = "Could not play that URL".to_string();
+                }
+                AsyncResult::PlayTrack(Ok(track), _url) => {
+                    if let Some(ref stream) = track.stream_url {
+                        let artist = track
+                            .artist
+                            .as_ref()
+                            .map(|a| a.name.as_str())
+                            .unwrap_or("Unknown");
+                        let title = format!("{} — {}", track.name, artist);
+                        match self.player.play(stream, Some(&title)) {
+                            Ok(_) => {
+                                self.status_msg = format!("▶ {}", title);
+                                self.now_playing_title = Some(title);
+                            }
+                            Err(e) => self.status_msg = format!("Play error: {}", e),
+                        }
+                    } else {
+                        self.status_msg = "No stream available".to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Data Loading (initial, still blocking since we need it before first draw) ──
 
     async fn load_initial_data(&mut self) {
         let default_params = DiscoverParams::default();
@@ -263,52 +491,6 @@ impl App {
 
         self.status_msg =
             "Ready — ? help · Tab panels · / search · Enter open · p pause".to_string();
-    }
-
-    pub(super) async fn refresh_discover(&mut self) {
-        let genre = if self.discover_genre_idx == 0 {
-            None
-        } else {
-            self.discover_options.as_ref().and_then(|opts| {
-                opts.genres
-                    .get(self.discover_genre_idx - 1)
-                    .map(|g| g.value.clone())
-            })
-        };
-
-        let sort = self
-            .discover_options
-            .as_ref()
-            .and_then(|opts| {
-                opts.sort_bys
-                    .get(self.discover_sort_idx)
-                    .map(|s| s.value.clone())
-            })
-            .unwrap_or_else(|| "top".to_string());
-
-        let params = DiscoverParams {
-            genre,
-            sort_by: Some(sort),
-            ..Default::default()
-        };
-
-        self.status_msg = "Loading discover…".to_string();
-        match scrape::discover::discover(&self.client, &params).await {
-            Ok(result) => {
-                self.discover_items = result.items;
-                self.discover_state.select(if self.discover_items.is_empty() {
-                    None
-                } else {
-                    Some(0)
-                });
-                let genre_label = self.current_genre_label();
-                let sort_label = self.current_sort_label();
-                self.status_msg = format!("Discover: {} / {}", genre_label, sort_label);
-            }
-            Err(e) => {
-                self.status_msg = format!("Discover error: {}", e);
-            }
-        }
     }
 
     pub(super) fn current_genre_label(&self) -> String {
@@ -373,72 +555,42 @@ async fn run_app(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>) -> 
     let mut app = App::new()?;
     app.load_initial_data().await;
 
-    let mut pending_search: Option<String> = None;
-    let mut pending_discover_refresh = false;
-
     loop {
+        // Poll background task results (non-blocking)
+        app.process_async_results();
+
+        // Update playback progress
         app.update_playback_cache();
 
+        // Draw
         terminal.draw(|f| app.render(f))?;
 
-        // Handle pending album load
+        // Dispatch pending actions as background tasks
         if let Some(url) = app.pending_album_url.take() {
-            app.load_album_detail(&url).await;
+            app.loading = true;
+            app.status_msg = "Loading album…".to_string();
+            app.spawn_album_load(url);
         }
 
-        // Handle pending artist load
         if let Some(url) = app.pending_artist_url.take() {
-            app.load_artist_detail(&url).await;
+            app.loading = true;
+            app.status_msg = "Loading artist…".to_string();
+            app.spawn_artist_load(url);
         }
 
-        // Handle pending play
         if let Some(url) = app.pending_play.take() {
             if let Some(album_url) = url.strip_prefix("queue:") {
-                let album_url = album_url.to_string();
+                app.loading = true;
                 app.status_msg = "Queueing…".to_string();
-                terminal.draw(|f| app.render(f))?;
-                if let Ok(album) =
-                    scrape::album::get_album_info(&app.client, &album_url).await
-                {
-                    app.enqueue_album(album);
-                } else {
-                    app.status_msg = "Could not queue that URL".to_string();
-                }
+                app.spawn_queue_album(album_url.to_string());
             } else {
-                terminal.draw(|f| app.render(f))?;
-                app.play_url(&url).await;
+                app.loading = true;
+                app.status_msg = format!("Loading: {}…", url);
+                app.spawn_play_url(url);
             }
         }
 
-        // Handle pending search
-        if let Some(ref query) = pending_search.take() {
-            app.status_msg = format!("Searching: {}…", query);
-            terminal.draw(|f| app.render(f))?;
-
-            match scrape::search::search(&app.client, query, "all", 1).await {
-                Ok(results) => {
-                    app.search_results = results.items;
-                    app.showing_search = true;
-                    app.home_tab = HomeTab::Discover;
-                    app.search_state = ListState::default();
-                    if !app.search_results.is_empty() {
-                        app.search_state.select(Some(0));
-                    }
-                    app.status_msg =
-                        format!("{} results for \"{}\"", app.search_results.len(), query);
-                }
-                Err(e) => {
-                    app.status_msg = format!("Search error: {}", e);
-                }
-            }
-        }
-
-        // Handle pending discover refresh
-        if pending_discover_refresh {
-            pending_discover_refresh = false;
-            app.refresh_discover().await;
-        }
-
+        // Poll terminal events (100ms timeout so we stay responsive)
         if event::poll(Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
                 let was_search = app.input_mode == InputMode::Search;
@@ -450,14 +602,18 @@ async fn run_app(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>) -> 
 
                 app.handle_key(key);
 
+                // Search triggered
                 if was_search
                     && app.input_mode == InputMode::Normal
                     && key.code == KeyCode::Enter
                     && !search_text.is_empty()
                 {
-                    pending_search = Some(search_text);
+                    app.loading = true;
+                    app.status_msg = format!("Searching: {}…", search_text);
+                    app.spawn_search(search_text);
                 }
 
+                // Genre/sort filter changed
                 if (was_filter_genre || was_filter_sort)
                     && app.input_mode == InputMode::Normal
                     && key.code == KeyCode::Enter
@@ -465,7 +621,9 @@ async fn run_app(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>) -> 
                     if app.discover_genre_idx != old_genre_idx
                         || app.discover_sort_idx != old_sort_idx
                     {
-                        pending_discover_refresh = true;
+                        app.loading = true;
+                        app.status_msg = "Loading discover…".to_string();
+                        app.spawn_discover_refresh();
                     }
                 }
             }
