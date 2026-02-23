@@ -38,6 +38,8 @@ struct App {
     player: Player,
     client: BandcampClient,
     status_msg: String,
+    now_playing_title: Option<String>,
+    pending_play: Option<String>,
     should_quit: bool,
 }
 
@@ -58,6 +60,8 @@ impl App {
             player: Player::new(),
             client,
             status_msg: "Loading…".to_string(),
+            now_playing_title: None,
+            pending_play: None,
             should_quit: false,
         })
     }
@@ -127,17 +131,22 @@ impl App {
                 KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
                 KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
                 KeyCode::Enter => {
-                    // selected item
+                    self.pending_play = self.get_selected_url();
                 }
                 KeyCode::Char('p') => {
-                    if let Some(np) = self.player.get_now_playing() {
-                        if np.paused {
-                            self.player.resume().ok();
-                            self.status_msg = "▶ Resumed".to_string();
-                        } else {
-                            self.player.pause().ok();
-                            self.status_msg = "⏸ Paused".to_string();
+                    if self.now_playing_title.is_some() {
+                        if let Some(np) = self.player.get_now_playing() {
+                            if np.paused {
+                                self.player.resume().ok();
+                                self.status_msg = "▶ Resumed".to_string();
+                            } else {
+                                self.player.pause().ok();
+                                self.status_msg = "⏸ Paused".to_string();
+                            }
                         }
+                    } else {
+                        // Nothing playing — treat p like Enter, play selected
+                        self.pending_play = self.get_selected_url();
                     }
                 }
                 _ => {}
@@ -176,6 +185,83 @@ impl App {
                 }
             }
         }
+    }
+
+    fn get_selected_url(&self) -> Option<String> {
+        match self.active_panel {
+            Panel::Daily => {
+                let idx = self.daily_state.selected()?;
+                Some(self.daily_articles.get(idx)?.url.clone())
+            }
+            Panel::Discover => {
+                let idx = self.discover_state.selected()?;
+                if self.showing_search {
+                    Some(self.search_results.get(idx)?.url.clone())
+                } else {
+                    Some(self.discover_items.get(idx)?.url.clone())
+                }
+            }
+        }
+    }
+
+    async fn play_url(&mut self, url: &str) {
+        self.status_msg = format!("Loading: {}…", url);
+
+        // Try as album first
+        if let Ok(album) = scrape::album::get_album_info(&self.client, url).await {
+            let streamable: Vec<_> = album
+                .tracks
+                .iter()
+                .filter(|t| t.stream_url.is_some())
+                .collect();
+
+            if streamable.is_empty() {
+                self.status_msg = "No streamable tracks on this album".to_string();
+                return;
+            }
+
+            let track = &streamable[0];
+            let title = format!("{} — {}", track.name, album.artist.name);
+            match self.player.play(
+                track.stream_url.as_ref().unwrap(),
+                Some(&title),
+            ) {
+                Ok(_) => {
+                    self.status_msg = format!("▶ {} — {}", track.name, album.artist.name);
+                    self.now_playing_title = Some(title);
+                }
+                Err(e) => {
+                    self.status_msg = format!("Play error: {}", e);
+                }
+            }
+            return;
+        }
+
+        // Try as track
+        if let Ok(track) = scrape::track::get_track_info(&self.client, url).await {
+            if let Some(ref stream) = track.stream_url {
+                let artist = track
+                    .artist
+                    .as_ref()
+                    .map(|a| a.name.as_str())
+                    .unwrap_or("Unknown");
+                let title = format!("{} — {}", track.name, artist);
+                match self.player.play(stream, Some(&title)) {
+                    Ok(_) => {
+                        self.status_msg = format!("▶ {}", title);
+                        self.now_playing_title = Some(title);
+                    }
+                    Err(e) => {
+                        self.status_msg = format!("Play error: {}", e);
+                    }
+                }
+            } else {
+                self.status_msg = "No stream available for this track".to_string();
+            }
+            return;
+        }
+
+        self.status_msg = format!("Could not play: {}", url);
     }
 
     fn render(&mut self, frame: &mut Frame) {
@@ -304,13 +390,16 @@ impl App {
         frame.render_widget(search_bar, footer_chunks[0]);
 
         // Now playing
-        let np_text = match self.player.get_now_playing() {
-            Some(np) => {
-                let title = np.title.as_deref().unwrap_or("Unknown");
-                let icon = if np.paused { "⏸" } else { "▶" };
-                format!(" {} {}", icon, title)
-            }
-            None => " ▶ Not playing".to_string(),
+        let np_text = if let Some(ref title) = self.now_playing_title {
+            let paused = self
+                .player
+                .get_now_playing()
+                .map(|np| np.paused)
+                .unwrap_or(false);
+            let icon = if paused { "⏸" } else { "▶" };
+            format!(" {} {}", icon, title)
+        } else {
+            " ▶ Not playing".to_string()
         };
         let np_bar = Paragraph::new(np_text)
             .style(Style::default().fg(Color::Green))
@@ -361,6 +450,12 @@ async fn run_app(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>) -> 
 
     loop {
         terminal.draw(|f| app.render(f))?;
+
+        // Handle pending play
+        if let Some(url) = app.pending_play.take() {
+            terminal.draw(|f| app.render(f))?;
+            app.play_url(&url).await;
+        }
 
         // Handle pending search
         if let Some(ref query) = pending_search.take() {

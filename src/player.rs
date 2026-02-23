@@ -34,9 +34,7 @@ impl Player {
 
     pub fn play(&mut self, url: &str, title: Option<&str>) -> Result<()> {
         if !Self::is_mpv_available() {
-            println!("Stream URL: {}", url);
-            println!("Install mpv for playback: https://mpv.io/installation/");
-            return Ok(());
+            anyhow::bail!("mpv not found — install from https://mpv.io");
         }
 
         self.stop().ok();
@@ -45,7 +43,7 @@ impl Player {
         let mut args = vec![
             "--no-video".to_string(),
             format!("--input-ipc-server={}", IPC_PATH),
-            "--term-osd-bar".to_string(),
+            "--really-quiet".to_string(),
         ];
         if let Some(t) = title {
             args.push(format!("--title={}", t));
@@ -54,8 +52,8 @@ impl Player {
 
         let child = Command::new("mpv")
             .args(&args)
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()?;
 
         self.process = Some(child);

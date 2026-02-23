@@ -111,21 +111,28 @@ pub async fn run_command(cmd: Commands) -> Result<()> {
                     if let Some(t) = album.tracks.get(idx) {
                         if let Some(ref stream) = t.stream_url {
                             println!("\x1b[1mPlaying track {}: {}\x1b[0m", n, t.name);
-                            player.play(stream, Some(&format!("{} - {}", album.name, t.name)))?;
+                            if let Err(_) = player.play(stream, Some(&format!("{} - {}", album.name, t.name))) {
+                                println!("Stream URL: {}", stream);
+                            }
                         }
                     } else {
                         println!("Track {} not found (album has {} tracks)", n, album.tracks.len());
                     }
                 } else {
                     let t = &streamable[0];
+                    let stream = t.stream_url.as_ref().unwrap();
                     println!("\x1b[1mPlaying: {}\x1b[0m", t.name);
                     println!("\x1b[2mfrom {} by {}\x1b[0m", album.name, album.artist.name);
-                    player.play(t.stream_url.as_ref().unwrap(), Some(&format!("{} - {}", album.name, t.name)))?;
+                    if let Err(_) = player.play(stream, Some(&format!("{} - {}", album.name, t.name))) {
+                        println!("Stream URL: {}", stream);
+                    }
                 }
             } else if let Ok(t) = scrape::track::get_track_info(&client, &url).await {
                 if let Some(ref stream) = t.stream_url {
                     println!("\x1b[1mPlaying: {}\x1b[0m", t.name);
-                    player.play(stream, Some(&t.name))?;
+                    if let Err(_) = player.play(stream, Some(&t.name)) {
+                        println!("Stream URL: {}", stream);
+                    }
                 } else {
                     println!("No stream available for this track.");
                 }
