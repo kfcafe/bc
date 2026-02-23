@@ -1,0 +1,109 @@
+use anyhow::Result;
+use scraper::{Html, Selector};
+
+use crate::client::BandcampClient;
+use crate::scrape::{extract_json_attr, select_text};
+use crate::types::{ArtistInfo, DiscographyItem};
+
+pub async fn get_artist_info(client: &BandcampClient, url: &str) -> Result<ArtistInfo> {
+    let html_str = client.get(url).await?;
+    let document = Html::parse_document(&html_str);
+
+    let band_data = extract_json_attr(&document, "data-band");
+
+    let name = band_data
+        .as_ref()
+        .and_then(|d| d["name"].as_str().map(|s| s.to_string()))
+        .or_else(|| select_text(&document, "#band-name-location .title"))
+        .unwrap_or_else(|| "Unknown".to_string());
+
+    let location = select_text(&document, "#band-name-location .location");
+    let description = select_text(&document, "p.bio-text");
+    let image_url = crate::scrape::select_attr(&document, ".band-photo", "src");
+
+    let discography = parse_discography(&document, url);
+
+    // If no discography found, try the /music page
+    let discography = if discography.is_empty() {
+        let music_url = format!("{}/music", url.trim_end_matches('/'));
+        if let Ok(music_html) = client.get(&music_url).await {
+            let music_doc = Html::parse_document(&music_html);
+            parse_discography(&music_doc, url)
+        } else {
+            discography
+        }
+    } else {
+        discography
+    };
+
+    Ok(ArtistInfo {
+        name,
+        url: url.to_string(),
+        location,
+        description,
+        image_url,
+        discography,
+    })
+}
+
+pub async fn get_discography(client: &BandcampClient, url: &str) -> Result<Vec<DiscographyItem>> {
+    let info = get_artist_info(client, url).await?;
+    Ok(info.discography)
+}
+
+fn parse_discography(document: &Html, base_url: &str) -> Vec<DiscographyItem> {
+    let mut items = Vec::new();
+    let base = base_url.trim_end_matches('/');
+
+    // Try #music-grid first
+    let li_sel = Selector::parse("#music-grid li, .music-grid li, ol[data-initial-values] li").unwrap();
+    let title_sel = Selector::parse("p.title, .title").unwrap();
+    let link_sel = Selector::parse("a").unwrap();
+    let img_sel = Selector::parse("img").unwrap();
+
+    for li in document.select(&li_sel) {
+        let title = li
+            .select(&title_sel)
+            .next()
+            .map(|e| e.text().collect::<String>().trim().to_string())
+            .unwrap_or_default();
+
+        if title.is_empty() {
+            continue;
+        }
+
+        let href = li
+            .select(&link_sel)
+            .next()
+            .and_then(|e| e.value().attr("href"))
+            .unwrap_or("");
+
+        let url = if href.starts_with("http") {
+            href.to_string()
+        } else {
+            format!("{}{}", base, href)
+        };
+
+        let item_type = if href.contains("/track/") {
+            "track"
+        } else {
+            "album"
+        }
+        .to_string();
+
+        let image_url = li
+            .select(&img_sel)
+            .next()
+            .and_then(|e| e.value().attr("src").or_else(|| e.value().attr("data-original")))
+            .map(|s| s.to_string());
+
+        items.push(DiscographyItem {
+            name: title,
+            url,
+            item_type,
+            image_url,
+        });
+    }
+
+    items
+}
