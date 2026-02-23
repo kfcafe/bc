@@ -319,13 +319,41 @@ impl App {
     }
 }
 
+fn restore_terminal() {
+    let _ = crossterm::terminal::disable_raw_mode();
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen);
+}
+
 pub async fn run() -> Result<()> {
+    // Check we have a real TTY
+    use std::io::IsTerminal;
+    if !std::io::stdout().is_terminal() {
+        anyhow::bail!("TUI requires an interactive terminal. Use a subcommand instead (bc --help).");
+    }
+
     crossterm::terminal::enable_raw_mode()?;
     let mut stdout = std::io::stdout();
     crossterm::execute!(stdout, crossterm::terminal::EnterAlternateScreen)?;
+
+    // Install panic hook that restores terminal
+    let original_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore_terminal();
+        original_hook(info);
+    }));
+
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
+    let result = run_app(&mut terminal).await;
+
+    // Always restore terminal
+    restore_terminal();
+
+    result
+}
+
+async fn run_app(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>) -> Result<()> {
     let mut app = App::new()?;
     app.load_initial_data().await;
 
@@ -362,7 +390,11 @@ pub async fn run() -> Result<()> {
                 app.handle_key(key);
 
                 // If we just exited search mode with Enter, trigger search
-                if was_search_mode && app.mode == Mode::Normal && key.code == KeyCode::Enter && !search_text.is_empty() {
+                if was_search_mode
+                    && app.mode == Mode::Normal
+                    && key.code == KeyCode::Enter
+                    && !search_text.is_empty()
+                {
                     pending_search = Some(search_text);
                 }
             }
@@ -373,10 +405,5 @@ pub async fn run() -> Result<()> {
         }
     }
 
-    crossterm::terminal::disable_raw_mode()?;
-    crossterm::execute!(
-        terminal.backend_mut(),
-        crossterm::terminal::LeaveAlternateScreen
-    )?;
     Ok(())
 }
