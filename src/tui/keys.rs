@@ -137,16 +137,10 @@ impl App {
                 }
             }
             KeyCode::Enter => {
-                if let Some(album) = &self.detail_album {
+                if let Some(album) = self.detail_album.clone() {
                     if let Some(idx) = self.detail_track_state.selected() {
-                        if let Some(track) = album.tracks.get(idx) {
-                            if let Some(ref url) = track.stream_url {
-                                let title = format!("{} — {}", track.name, album.artist.name);
-                                if self.player.play(url, Some(&title)).is_ok() {
-                                    self.now_playing_title = Some(title.clone());
-                                    self.status_msg = format!("▶ {}", title);
-                                }
-                            }
+                        if idx < album.tracks.len() {
+                            self.play_album_from(&album, idx);
                         }
                     }
                 }
@@ -162,6 +156,26 @@ impl App {
             KeyCode::Char('n') => self.play_next_in_queue(),
             KeyCode::Char('N') => self.play_prev_in_queue(),
             KeyCode::Char('p') => self.toggle_pause(),
+            KeyCode::Char('d') => {
+                if let Some(album) = &self.detail_album {
+                    if let Some(ref dl_url) = album.free_download_url {
+                        self.pending_download =
+                            Some((dl_url.clone(), album.name.clone()));
+                        self.status_msg =
+                            format!("Starting download: {}...", album.name);
+                    } else if album.is_purchasable {
+                        self.status_msg =
+                            "Not free — press b to buy in browser".to_string();
+                    } else {
+                        self.status_msg = "Not available for download".to_string();
+                    }
+                }
+            }
+            KeyCode::Char('b') => {
+                if let Some(album) = &self.detail_album {
+                    self.pending_open_browser = Some(album.url.clone());
+                }
+            }
             _ => {}
         }
         if key.code != KeyCode::Char('g') {
@@ -288,6 +302,7 @@ impl App {
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char('?') => self.push_view(View::Help),
             KeyCode::Char('/') => {
+                self.home_tab = HomeTab::Search;
                 self.input_mode = InputMode::Search;
                 self.search_input.clear();
             }
@@ -297,6 +312,7 @@ impl App {
             KeyCode::Char('2') => self.home_tab = HomeTab::Discover,
             KeyCode::Char('3') => self.home_tab = HomeTab::Collection,
             KeyCode::Char('4') => self.home_tab = HomeTab::Wishlist,
+            KeyCode::Char('5') => self.home_tab = HomeTab::Search,
 
             KeyCode::Char('j') | KeyCode::Down => self.move_active_cursor(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_active_cursor(-1),
@@ -338,12 +354,6 @@ impl App {
                 }
             }
 
-            KeyCode::Esc => {
-                if self.showing_search {
-                    self.showing_search = false;
-                }
-            }
-
             _ => {}
         }
 
@@ -357,30 +367,20 @@ impl App {
     pub(super) fn active_list_len(&self) -> usize {
         match self.home_tab {
             HomeTab::Daily => self.daily_articles.len(),
-            HomeTab::Discover => {
-                if self.showing_search {
-                    self.search_results.len()
-                } else {
-                    self.discover_items.len()
-                }
-            }
+            HomeTab::Discover => self.discover_items.len(),
             HomeTab::Collection => self.collection_items.len(),
             HomeTab::Wishlist => self.wishlist_items.len(),
+            HomeTab::Search => self.search_results.len(),
         }
     }
 
     pub(super) fn active_list_state_mut(&mut self) -> &mut ListState {
         match self.home_tab {
             HomeTab::Daily => &mut self.daily_state,
-            HomeTab::Discover => {
-                if self.showing_search {
-                    &mut self.search_state
-                } else {
-                    &mut self.discover_state
-                }
-            }
+            HomeTab::Discover => &mut self.discover_state,
             HomeTab::Collection => &mut self.collection_state,
             HomeTab::Wishlist => &mut self.wishlist_state,
+            HomeTab::Search => &mut self.search_state,
         }
     }
 
@@ -397,13 +397,8 @@ impl App {
                 Some(self.daily_articles.get(idx)?.url.clone())
             }
             HomeTab::Discover => {
-                if self.showing_search {
-                    let idx = self.search_state.selected()?;
-                    Some(self.search_results.get(idx)?.url.clone())
-                } else {
-                    let idx = self.discover_state.selected()?;
-                    Some(self.discover_items.get(idx)?.url.clone())
-                }
+                let idx = self.discover_state.selected()?;
+                Some(self.discover_items.get(idx)?.url.clone())
             }
             HomeTab::Collection => {
                 let idx = self.collection_state.selected()?;
@@ -413,12 +408,16 @@ impl App {
                 let idx = self.wishlist_state.selected()?;
                 Some(self.wishlist_items.get(idx)?.url.clone())
             }
+            HomeTab::Search => {
+                let idx = self.search_state.selected()?;
+                Some(self.search_results.get(idx)?.url.clone())
+            }
         }
     }
 
     fn open_selected(&mut self) {
         if let Some(url) = self.get_selected_url() {
-            if self.home_tab == HomeTab::Discover && self.showing_search {
+            if self.home_tab == HomeTab::Search {
                 if let Some(idx) = self.search_state.selected() {
                     if let Some(r) = self.search_results.get(idx) {
                         match r.result_type.as_str() {

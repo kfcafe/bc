@@ -56,6 +56,24 @@ pub async fn get_album_info(client: &BandcampClient, url: &str) -> Result<Album>
         })
     });
 
+    // Pricing from ld+json offers and data-tralbum
+    let is_purchasable = extra["is_purchasable"].as_bool().unwrap_or(false);
+    let free_download_url = extra["freeDownloadPage"].as_str().map(|s| s.to_string());
+    let is_free = free_download_url.is_some();
+    let is_purchased = extra["is_purchased"].as_bool();
+
+    let price = basic["offers"]["price"]
+        .as_str()
+        .and_then(|s| s.parse::<f64>().ok())
+        .or_else(|| basic["offers"]["price"].as_f64());
+    let currency = basic["offers"]["priceCurrency"]
+        .as_str()
+        .map(|s| s.to_string());
+    let minimum_price = basic["offers"]["priceSpecification"]["minPrice"]
+        .as_str()
+        .and_then(|s| s.parse::<f64>().ok())
+        .or_else(|| basic["offers"]["priceSpecification"]["minPrice"].as_f64());
+
     // Tracks from extra.trackinfo
     let tracks = extra["trackinfo"]
         .as_array()
@@ -92,6 +110,13 @@ pub async fn get_album_info(client: &BandcampClient, url: &str) -> Result<Album>
         image_url,
         label,
         publisher,
+        price,
+        minimum_price,
+        is_purchasable,
+        is_free,
+        free_download_url,
+        is_purchased,
+        currency,
     })
 }
 

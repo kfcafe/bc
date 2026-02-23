@@ -33,6 +33,7 @@ src/
 │   ├── discover.rs  # POSTs to /api/discover/1/discover_web JSON API
 │   ├── daily.rs     # Scrapes daily.bandcamp.com article listings
 │   ├── fan.rs       # Parses fan collection/wishlist from data-blob
+│   ├── download.rs  # Free download handshake (statdownload flow)
 │   └── tag.rs       # POSTs to /api/tag_search/2/related_tags
 └── tui/
     ├── mod.rs       # Public run() entry point
@@ -66,7 +67,7 @@ There is no official API. All data comes from scraping HTML pages and hitting in
 - `scrape::mod.rs` has shared helpers: `extract_ld_json()`, `extract_json_attr()`, `select_text()`, `select_attr()`
 - The TUI uses a view stack pattern: `view_stack: Vec<View>` tracks navigation (Home → AlbumDetail → etc). `push_view()` drills in, `pop_view()` goes back
 - Key handling is dispatched by current view + input mode (Normal, Search, FilterGenre, FilterSort)
-- Home view has 4 tabs (Daily, Discover, Collection, Wishlist) switched by Tab or number keys
+- Home view has 5 tabs (Daily, Discover, Collection, Wishlist, Search) switched by Tab or number keys 1-5
 - The TUI uses a pending-action pattern: key handlers set `pending_play`, `pending_album_url`, or `pending_artist_url`, which the async event loop processes between frames
 - Playback progress is cached (updated every 500ms via IPC) and auto-advances the queue when a track ends
 - mpv is controlled via JSON IPC over a Unix socket at `/tmp/bc-mpv.sock`
@@ -77,6 +78,8 @@ There is no official API. All data comes from scraping HTML pages and hitting in
 **Add a new scraper:** Create `src/scrape/foo.rs`, add `pub mod foo;` to `scrape/mod.rs`, use `BandcampClient::get()` or `post_json()`, parse with `scraper::Html` + the helpers in `scrape/mod.rs`, return a type from `types.rs`.
 
 **Add a new CLI command:** Add variant to `Commands` enum in `cli.rs`, add match arm in `run_command()`.
+
+**Add purchasing/download features:** Pricing data comes from `data-tralbum` (`is_purchasable`, `freeDownloadPage`) and `ld+json` (`offers.price`, `offers.priceCurrency`). Free downloads use the statdownload handshake in `scrape/download.rs`. The `open` crate opens URLs in the default browser for paid purchases.
 
 **Add a new TUI keybinding:** Add to the appropriate `handle_*_key()` method in `tui/app.rs` based on which view it applies to. If it needs async work (network), set a `pending_*` field and handle it in the `run_app()` event loop.
 

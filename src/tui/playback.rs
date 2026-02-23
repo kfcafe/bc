@@ -33,13 +33,8 @@ impl App {
                 Some(self.daily_articles.get(idx)?.url.clone())
             }
             HomeTab::Discover => {
-                if self.showing_search {
-                    let idx = self.search_state.selected()?;
-                    Some(self.search_results.get(idx)?.url.clone())
-                } else {
-                    let idx = self.discover_state.selected()?;
-                    Some(self.discover_items.get(idx)?.url.clone())
-                }
+                let idx = self.discover_state.selected()?;
+                Some(self.discover_items.get(idx)?.url.clone())
             }
             HomeTab::Collection => {
                 let idx = self.collection_state.selected()?;
@@ -48,6 +43,10 @@ impl App {
             HomeTab::Wishlist => {
                 let idx = self.wishlist_state.selected()?;
                 Some(self.wishlist_items.get(idx)?.url.clone())
+            }
+            HomeTab::Search => {
+                let idx = self.search_state.selected()?;
+                Some(self.search_results.get(idx)?.url.clone())
             }
         }
     }
@@ -71,6 +70,43 @@ impl App {
             self.queue_state.select(Some(0));
         }
         self.status_msg = format!("Added {} tracks to queue", count);
+    }
+
+    /// Replace the queue with album tracks and start playing from `track_idx`
+    /// (the index into album.tracks, not the queue). Tracks without stream URLs
+    /// are skipped, so we map `track_idx` to the correct queue position.
+    pub(super) fn play_album_from(&mut self, album: &Album, track_idx: usize) {
+        let items: Vec<QueueItem> = album
+            .tracks
+            .iter()
+            .filter(|t| t.stream_url.is_some())
+            .map(|t| QueueItem {
+                name: t.name.clone(),
+                artist: album.artist.name.clone(),
+                stream_url: t.stream_url.clone().unwrap(),
+                duration: t.duration,
+                album_name: Some(album.name.clone()),
+            })
+            .collect();
+
+        if items.is_empty() {
+            self.status_msg = "No streamable tracks".to_string();
+            return;
+        }
+
+        self.queue.replace(items);
+
+        // Map the album track index to the queue index (skipping tracks
+        // without stream URLs).
+        let queue_idx = album
+            .tracks
+            .iter()
+            .take(track_idx)
+            .filter(|t| t.stream_url.is_some())
+            .count();
+
+        self.play_queue_index(queue_idx);
+        self.queue_state.select(Some(queue_idx));
     }
 
     pub(super) fn play_queue_index(&mut self, idx: usize) {

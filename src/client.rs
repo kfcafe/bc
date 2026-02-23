@@ -1,5 +1,5 @@
 use anyhow::Result;
-use reqwest::{cookie::Jar, Client, Url};
+use reqwest::{cookie::Jar, Client, Response, Url};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -29,6 +29,20 @@ impl BandcampClient {
     pub async fn get(&self, url: &str) -> Result<String> {
         let resp = self.http.get(url).send().await?.error_for_status()?;
         Ok(resp.text().await?)
+    }
+
+    /// Send a GET request and return the raw response (for streaming downloads).
+    pub async fn get_response(&self, url: &str) -> Result<Response> {
+        let resp = self.http.get(url).send().await?.error_for_status()?;
+        Ok(resp)
+    }
+
+    /// Download a URL directly to a file on disk.
+    pub async fn download_to_file(&self, url: &str, path: &std::path::Path) -> Result<()> {
+        let resp = self.http.get(url).send().await?.error_for_status()?;
+        let bytes = resp.bytes().await?;
+        std::fs::write(path, &bytes)?;
+        Ok(())
     }
 
     pub async fn post_json<T: serde::Serialize>(&self, url: &str, body: &T) -> Result<String> {

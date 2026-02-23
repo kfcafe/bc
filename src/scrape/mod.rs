@@ -6,6 +6,7 @@ pub mod discover;
 pub mod daily;
 pub mod fan;
 pub mod tag;
+pub mod download;
 
 use scraper::{Html, Selector};
 

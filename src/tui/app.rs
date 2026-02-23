@@ -32,6 +32,7 @@ pub(super) enum HomeTab {
     Discover,
     Collection,
     Wishlist,
+    Search,
 }
 
 impl HomeTab {
@@ -41,6 +42,7 @@ impl HomeTab {
             HomeTab::Discover,
             HomeTab::Collection,
             HomeTab::Wishlist,
+            HomeTab::Search,
         ]
     }
 
@@ -50,6 +52,7 @@ impl HomeTab {
             HomeTab::Discover => "Discover",
             HomeTab::Collection => "Collection",
             HomeTab::Wishlist => "Wishlist",
+            HomeTab::Search => "Search",
         }
     }
 
@@ -59,6 +62,7 @@ impl HomeTab {
             HomeTab::Discover => "🔍",
             HomeTab::Collection => "📦",
             HomeTab::Wishlist => "💜",
+            HomeTab::Search => "🔎",
         }
     }
 
@@ -93,6 +97,8 @@ enum AsyncResult {
     QueueAlbum(Result<Album>),
     PlayAlbum(Result<Album>, String),
     PlayTrack(Result<crate::types::Track>, String),
+    DownloadStarted(String),
+    DownloadComplete(Result<String>),
 }
 
 // ── App State ─────────────────────────────────────────────
@@ -106,7 +112,6 @@ pub(super) struct App {
     // Search
     pub(super) search_input: String,
     pub(super) search_results: Vec<SearchResult>,
-    pub(super) showing_search: bool,
     pub(super) search_state: ListState,
 
     // Daily
@@ -149,6 +154,11 @@ pub(super) struct App {
     pub(super) cached_duration: Option<f64>,
     pub(super) cached_paused: Option<bool>,
 
+    // Download state
+    pub(super) download_progress: Option<String>,
+    pub(super) pending_download: Option<(String, String)>,
+    pub(super) pending_open_browser: Option<String>,
+
     // Pending async actions (set by key handlers, consumed by main loop)
     pub(super) pending_play: Option<String>,
     pub(super) pending_album_url: Option<String>,
@@ -177,7 +187,6 @@ impl App {
 
             search_input: String::new(),
             search_results: Vec::new(),
-            showing_search: false,
             search_state: ListState::default(),
 
             daily_articles: Vec::new(),
@@ -211,6 +220,10 @@ impl App {
             cached_position: None,
             cached_duration: None,
             cached_paused: None,
+
+            download_progress: None,
+            pending_download: None,
+            pending_open_browser: None,
 
             pending_play: None,
             pending_album_url: None,
@@ -330,6 +343,44 @@ impl App {
         });
     }
 
+    fn spawn_download(&self, free_download_url: String, album_name: String) {
+        let client = self.client.clone();
+        let tx = self.async_tx.clone();
+        let download_dir = crate::config::get_download_dir();
+        tokio::spawn(async move {
+            let _ = tx.send(AsyncResult::DownloadStarted(format!(
+                "Downloading {}...",
+                album_name
+            )));
+            match crate::scrape::download::get_free_download_url(
+                &client,
+                &free_download_url,
+                "mp3-320",
+            )
+            .await
+            {
+                Ok(url) => {
+                    std::fs::create_dir_all(&download_dir).ok();
+                    let filename = format!("{}.zip", album_name.replace('/', "-"));
+                    let path = download_dir.join(&filename);
+                    match client.download_to_file(&url, &path).await {
+                        Ok(_) => {
+                            let _ = tx.send(AsyncResult::DownloadComplete(Ok(
+                                path.display().to_string()
+                            )));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AsyncResult::DownloadComplete(Err(e)));
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(AsyncResult::DownloadComplete(Err(e)));
+                }
+            }
+        });
+    }
+
     // ── Process Background Results ────────────────────────
 
     fn process_async_results(&mut self) {
@@ -365,8 +416,7 @@ impl App {
                 AsyncResult::SearchDone(query, Ok(results)) => {
                     let count = results.items.len();
                     self.search_results = results.items;
-                    self.showing_search = true;
-                    self.home_tab = HomeTab::Discover;
+                    self.home_tab = HomeTab::Search;
                     self.search_state = ListState::default();
                     if !self.search_results.is_empty() {
                         self.search_state.select(Some(0));
@@ -421,6 +471,17 @@ impl App {
                 }
                 AsyncResult::PlayAlbum(Err(_), _) | AsyncResult::PlayTrack(Err(_), _) => {
                     self.status_msg = "Could not play that URL".to_string();
+                }
+                AsyncResult::DownloadStarted(msg) => {
+                    self.download_progress = Some(msg);
+                }
+                AsyncResult::DownloadComplete(Ok(path)) => {
+                    self.download_progress = None;
+                    self.status_msg = format!("✓ Downloaded to {}", path);
+                }
+                AsyncResult::DownloadComplete(Err(e)) => {
+                    self.download_progress = None;
+                    self.status_msg = format!("Download failed: {}", e);
                 }
                 AsyncResult::PlayTrack(Ok(track), _url) => {
                     if let Some(ref stream) = track.stream_url {
@@ -490,7 +551,7 @@ impl App {
         }
 
         self.status_msg =
-            "Ready — ? help · Tab panels · / search · Enter open · p pause".to_string();
+            "Ready — ? help · Tab/1-5 panels · / search · Enter open · p pause".to_string();
     }
 
     pub(super) fn current_genre_label(&self) -> String {
@@ -587,6 +648,19 @@ async fn run_app(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>) -> 
                 app.loading = true;
                 app.status_msg = format!("Loading: {}…", url);
                 app.spawn_play_url(url);
+            }
+        }
+
+        if let Some((url, name)) = app.pending_download.take() {
+            app.spawn_download(url, name);
+        }
+
+        if let Some(url) = app.pending_open_browser.take() {
+            if let Err(e) = open::that(&url) {
+                app.status_msg = format!("Could not open browser: {}", e);
+            } else {
+                app.status_msg =
+                    "Opened in browser — purchase there, then refresh Collection".to_string();
             }
         }
 

@@ -98,6 +98,13 @@ fn parse_fan_items(items: &serde_json::Value) -> Result<Vec<Album>> {
             image_url,
             label: None,
             publisher: None,
+            price: None,
+            minimum_price: None,
+            is_purchasable: false,
+            is_free: false,
+            free_download_url: None,
+            is_purchased: None,
+            currency: None,
         });
     }
 

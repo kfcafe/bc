@@ -7,6 +7,7 @@ use std::path::PathBuf;
 pub struct BcConfig {
     pub cookie: Option<String>,
     pub player: Option<String>,
+    pub download_dir: Option<String>,
 }
 
 pub fn config_path() -> PathBuf {
@@ -48,4 +49,17 @@ pub fn clear_cookie() -> Result<()> {
     let mut config = load_config();
     config.cookie = None;
     save_config(&config)
+}
+
+pub fn get_download_dir() -> PathBuf {
+    load_config()
+        .download_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            dirs::audio_dir()
+                .unwrap_or_else(|| {
+                    dirs::home_dir().unwrap_or_default().join("Music")
+                })
+                .join("bc")
+        })
 }

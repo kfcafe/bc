@@ -122,3 +122,19 @@ pub fn tab_inactive() -> Style {
 pub fn loading() -> Style {
     Style::default().fg(GOLD).add_modifier(Modifier::ITALIC)
 }
+
+pub fn price_free() -> Style {
+    Style::default().fg(GREEN).add_modifier(Modifier::BOLD)
+}
+
+pub fn price_nyp() -> Style {
+    Style::default().fg(GOLD).add_modifier(Modifier::BOLD)
+}
+
+pub fn price_paid() -> Style {
+    Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
+}
+
+pub fn price_owned() -> Style {
+    Style::default().fg(GREEN)
+}

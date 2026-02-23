@@ -13,6 +13,13 @@ pub struct Album {
     pub image_url: Option<String>,
     pub label: Option<LabelRef>,
     pub publisher: Option<UserRef>,
+    pub price: Option<f64>,
+    pub minimum_price: Option<f64>,
+    pub is_purchasable: bool,
+    pub is_free: bool,
+    pub free_download_url: Option<String>,
+    pub is_purchased: Option<bool>,
+    pub currency: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

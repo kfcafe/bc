@@ -63,6 +63,16 @@ pub enum Commands {
         #[arg(long)]
         clear: bool,
     },
+    /// Download a free/name-your-price album
+    Download {
+        url: String,
+        /// Output directory (default: ~/Music/bc/)
+        #[arg(short, long)]
+        output: Option<String>,
+        /// Format: flac, mp3-320, mp3-v0, aac-hi, vorbis, alac, wav, aiff-lossless
+        #[arg(short, long, default_value = "mp3-320")]
+        format: String,
+    },
     /// Browse your collection
     Collection,
     /// View your wishlist
@@ -262,6 +272,43 @@ pub async fn run_command(cmd: Commands) -> Result<()> {
                     }
                 }
             }
+        }
+
+        Commands::Download { url, output, format } => {
+            let album = scrape::album::get_album_info(&client, &url).await?;
+
+            let dl_url = match &album.free_download_url {
+                Some(url) => url.clone(),
+                None => {
+                    if album.minimum_price.unwrap_or(f64::MAX) > 0.0 {
+                        anyhow::bail!(
+                            "This album costs ${:.2}. Open in browser to purchase:\n  {}",
+                            album.minimum_price.unwrap_or(0.0),
+                            album.url
+                        );
+                    }
+                    anyhow::bail!("No free download available for this album.");
+                }
+            };
+
+            println!("\x1b[1mDownloading:\x1b[0m {} by {}", album.name, album.artist.name);
+            println!("\x1b[2mFormat: {}\x1b[0m", format);
+
+            let download_url = scrape::download::get_free_download_url(&client, &dl_url, &format).await?;
+
+            let dir = output
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(config::get_download_dir);
+            std::fs::create_dir_all(&dir)?;
+
+            let filename = format!("{} - {}.zip", album.artist.name, album.name)
+                .replace("/", "-")
+                .replace("\\", "-");
+            let path = dir.join(&filename);
+
+            println!("\x1b[2mSaving to: {}\x1b[0m", path.display());
+            client.download_to_file(&download_url, &path).await?;
+            println!("\x1b[32m✓ Downloaded to {}\x1b[0m", path.display());
         }
 
         Commands::Collection => {

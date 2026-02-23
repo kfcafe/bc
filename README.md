@@ -25,6 +25,9 @@ bc discover --genre electronic   # Filter by genre
 bc discover --options            # List available genres/sorts
 bc daily                         # Bandcamp Daily headlines
 bc daily --read <url>            # Read an article
+bc download <url>                # Download a free/name-your-price album
+bc download <url> -f flac        # Download in FLAC format
+bc download <url> -o ~/Downloads # Download to specific directory
 bc tag ambient                   # Find related tags
 bc auth --set <cookie>           # Set auth cookie for collection access
 bc collection                    # Browse purchased music
@@ -70,6 +73,19 @@ Switch tabs with **Tab** / **Shift+Tab** or press **1–4** directly.
 | `c` | Clear queue (in queue view) |
 
 The now-playing bar shows track name, elapsed/total time, and a live progress bar. Tracks auto-advance through the queue.
+
+### Purchasing & Downloads
+
+In the **Album Detail** view:
+
+| Key | Action |
+|-----|--------|
+| `d` | Download free/name-your-price album (saved to `~/Music/bc/`) |
+| `b` | Open album in browser to purchase |
+
+Albums show a pricing badge: **FREE**, **Name Your Price**, or the price (e.g. **$7.00 USD**). Purchased albums show a **✓ Purchased** indicator.
+
+For paid albums, `b` opens the URL in your default browser so you can complete the purchase with your payment method. After buying, refresh your Collection tab to see the new album.
 
 ### Discover Filtering
 

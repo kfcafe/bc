@@ -49,6 +49,21 @@ impl App {
         if self.input_mode == InputMode::FilterSort {
             self.render_filter_popup(frame, area, "Sort", false);
         }
+        if let Some(ref msg) = self.download_progress {
+            let popup = centered_rect(40, 3, area);
+            frame.render_widget(Clear, popup);
+            let text = Paragraph::new(Line::from(vec![
+                Span::styled("  ⟳ ", theme::loading()),
+                Span::styled(msg.as_str(), theme::loading()),
+            ]))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(theme::border_active())
+                    .style(Style::default().bg(theme::BG_POPUP)),
+            );
+            frame.render_widget(text, popup);
+        }
     }
 
     fn render_tab_bar(&self, frame: &mut Frame, area: Rect) {
@@ -87,6 +102,7 @@ impl App {
             HomeTab::Discover => self.render_discover_panel(frame, area),
             HomeTab::Collection => self.render_collection_panel(frame, area),
             HomeTab::Wishlist => self.render_wishlist_panel(frame, area),
+            HomeTab::Search => self.render_search_panel(frame, area),
         }
     }
 
@@ -134,100 +150,131 @@ impl App {
     }
 
     fn render_discover_panel(&mut self, frame: &mut Frame, area: Rect) {
-        if self.showing_search {
-            let items: Vec<ListItem> = self
-                .search_results
-                .iter()
-                .map(|r| {
-                    let type_span = match r.result_type.as_str() {
-                        "artist" | "label" => Span::styled(
-                            format!(" {} ", r.result_type),
-                            Style::default().fg(theme::CYAN),
-                        ),
-                        "album" => Span::styled(
-                            format!(" {} ", r.result_type),
-                            Style::default().fg(theme::GREEN),
-                        ),
-                        "track" => Span::styled(
-                            format!(" {} ", r.result_type),
-                            Style::default().fg(theme::GOLD),
-                        ),
-                        _ => Span::styled(
-                            format!(" {} ", r.result_type),
-                            theme::item_secondary(),
-                        ),
-                    };
-                    let artist = r.artist.as_deref().unwrap_or("");
-                    let name_part = if artist.is_empty() {
-                        Span::styled(&r.name, theme::item_primary())
-                    } else {
-                        Span::styled(
-                            format!("{} — {}", r.name, artist),
-                            theme::item_primary(),
-                        )
-                    };
-                    ListItem::new(Line::from(vec![type_span, Span::raw(" "), name_part]))
-                })
-                .collect();
+        let genre_label = self.current_genre_label();
+        let sort_label = self.current_sort_label();
+        let title = format!(
+            " 🔍 Discover — {} / {} [f]ilter [s]ort ",
+            genre_label, sort_label
+        );
 
-            let title = format!(
-                " 🔎 \"{}\" ({} results) ",
-                self.search_input,
-                self.search_results.len()
-            );
-            let list = List::new(items)
+        let items: Vec<ListItem> = self
+            .discover_items
+            .iter()
+            .map(|a| {
+                let line = Line::from(vec![
+                    Span::styled(&a.name, theme::item_primary()),
+                    Span::styled(" — ", theme::item_secondary()),
+                    Span::styled(&a.artist.name, theme::item_secondary()),
+                ]);
+                ListItem::new(line)
+            })
+            .collect();
+
+        let list = List::new(items)
+            .block(
+                Block::default()
+                    .title(title)
+                    .title_style(theme::title())
+                    .borders(Borders::ALL)
+                    .border_style(theme::border_active()),
+            )
+            .highlight_style(theme::highlight())
+            .highlight_symbol("  ▸ ");
+        frame.render_stateful_widget(list, area, &mut self.discover_state);
+
+        if self.discover_items.len() > area.height as usize {
+            let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .thumb_style(theme::border_active());
+            let mut sb_state = ScrollbarState::new(self.discover_items.len())
+                .position(self.discover_state.selected().unwrap_or(0));
+            frame.render_stateful_widget(scrollbar, area, &mut sb_state);
+        }
+    }
+
+    fn render_search_panel(&mut self, frame: &mut Frame, area: Rect) {
+        if self.search_results.is_empty() {
+            let msg = if self.input_mode == InputMode::Search {
+                "\n  Type a query and press Enter to search…"
+            } else if self.search_input.is_empty() {
+                "\n  Press / to search Bandcamp"
+            } else {
+                "\n  No results found. Press / to search again."
+            };
+            let paragraph = Paragraph::new(msg)
+                .style(theme::item_secondary())
                 .block(
                     Block::default()
-                        .title(title)
+                        .title(" 🔎 Search ")
                         .title_style(theme::title())
                         .borders(Borders::ALL)
                         .border_style(theme::border_active()),
-                )
-                .highlight_style(theme::highlight())
-                .highlight_symbol("  ▸ ");
-            frame.render_stateful_widget(list, area, &mut self.search_state);
-        } else {
-            let genre_label = self.current_genre_label();
-            let sort_label = self.current_sort_label();
-            let title = format!(
-                " 🔍 Discover — {} / {} [f]ilter [s]ort ",
-                genre_label, sort_label
-            );
+                );
+            frame.render_widget(paragraph, area);
+            return;
+        }
 
-            let items: Vec<ListItem> = self
-                .discover_items
-                .iter()
-                .map(|a| {
-                    let line = Line::from(vec![
-                        Span::styled(&a.name, theme::item_primary()),
-                        Span::styled(" — ", theme::item_secondary()),
-                        Span::styled(&a.artist.name, theme::item_secondary()),
-                    ]);
-                    ListItem::new(line)
-                })
-                .collect();
+        let items: Vec<ListItem> = self
+            .search_results
+            .iter()
+            .map(|r| {
+                let type_span = match r.result_type.as_str() {
+                    "artist" | "label" => Span::styled(
+                        format!(" {} ", r.result_type),
+                        Style::default().fg(theme::CYAN),
+                    ),
+                    "album" => Span::styled(
+                        format!(" {} ", r.result_type),
+                        Style::default().fg(theme::GREEN),
+                    ),
+                    "track" => Span::styled(
+                        format!(" {} ", r.result_type),
+                        Style::default().fg(theme::GOLD),
+                    ),
+                    _ => Span::styled(
+                        format!(" {} ", r.result_type),
+                        theme::item_secondary(),
+                    ),
+                };
+                let artist = r.artist.as_deref().unwrap_or("");
+                let name_part = if artist.is_empty() {
+                    Span::styled(&r.name, theme::item_primary())
+                } else {
+                    Span::styled(
+                        format!("{} — {}", r.name, artist),
+                        theme::item_primary(),
+                    )
+                };
+                ListItem::new(Line::from(vec![type_span, Span::raw(" "), name_part]))
+            })
+            .collect();
 
-            let list = List::new(items)
-                .block(
-                    Block::default()
-                        .title(title)
-                        .title_style(theme::title())
-                        .borders(Borders::ALL)
-                        .border_style(theme::border_active()),
-                )
-                .highlight_style(theme::highlight())
-                .highlight_symbol("  ▸ ");
-            frame.render_stateful_widget(list, area, &mut self.discover_state);
+        let title = format!(
+            " 🔎 \"{}\" ({} results) ",
+            self.search_input,
+            self.search_results.len()
+        );
+        let list = List::new(items)
+            .block(
+                Block::default()
+                    .title(title)
+                    .title_style(theme::title())
+                    .borders(Borders::ALL)
+                    .border_style(theme::border_active()),
+            )
+            .highlight_style(theme::highlight())
+            .highlight_symbol("  ▸ ");
+        frame.render_stateful_widget(list, area, &mut self.search_state);
 
-            if self.discover_items.len() > area.height as usize {
-                let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-                    .begin_symbol(None)
-                    .end_symbol(None)
-                    .thumb_style(theme::border_active());
-                let mut sb_state = ScrollbarState::new(self.discover_items.len())
-                    .position(self.discover_state.selected().unwrap_or(0));
-                frame.render_stateful_widget(scrollbar, area, &mut sb_state);
-            }
+        if self.search_results.len() > area.height as usize {
+            let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .thumb_style(theme::border_active());
+            let mut sb_state = ScrollbarState::new(self.search_results.len())
+                .position(self.search_state.selected().unwrap_or(0));
+            frame.render_stateful_widget(scrollbar, area, &mut sb_state);
         }
     }
 
@@ -339,6 +386,29 @@ impl App {
                 Span::styled(date, theme::item_primary()),
             ]));
         }
+        // Price badge
+        if album.is_free {
+            info_lines.push(Line::from(Span::styled(" FREE ", theme::price_free())));
+        } else if let Some(price) = album.minimum_price {
+            let currency = album.currency.as_deref().unwrap_or("USD");
+            if price == 0.0 {
+                info_lines.push(Line::from(Span::styled(
+                    " Name Your Price ",
+                    theme::price_nyp(),
+                )));
+            } else {
+                info_lines.push(Line::from(Span::styled(
+                    format!(" ${:.2} {} ", price, currency),
+                    theme::price_paid(),
+                )));
+            }
+        }
+        if album.is_purchased == Some(true) {
+            info_lines.push(Line::from(Span::styled(
+                " ✓ Purchased ",
+                theme::price_owned(),
+            )));
+        }
         if !album.tags.is_empty() {
             info_lines.push(Line::from(""));
             let tag_spans: Vec<Span> = album
@@ -373,6 +443,22 @@ impl App {
             ),
             theme::item_secondary(),
         )));
+
+        // Keybinding hints
+        info_lines.push(Line::from(""));
+        let mut hints = vec![
+            Span::styled("Enter", theme::help_key()),
+            Span::styled(" play  ", theme::help_desc()),
+            Span::styled("a", theme::help_key()),
+            Span::styled(" queue  ", theme::help_desc()),
+        ];
+        if album.is_free || album.free_download_url.is_some() {
+            hints.push(Span::styled("d", theme::help_key()));
+            hints.push(Span::styled(" download  ", theme::help_desc()));
+        }
+        hints.push(Span::styled("b", theme::help_key()));
+        hints.push(Span::styled(" buy", theme::help_desc()));
+        info_lines.push(Line::from(hints));
 
         let info = Paragraph::new(info_lines)
             .block(
@@ -675,7 +761,7 @@ impl App {
                     ("G", "Jump to bottom"),
                     ("Ctrl+d/u", "Half-page down/up"),
                     ("Tab / Shift+Tab", "Next/prev tab"),
-                    ("1-4", "Jump to tab"),
+                    ("1-5", "Jump to tab"),
                     ("Enter, l, →", "Open selected"),
                     ("Esc, h, ←", "Go back"),
                 ],
@@ -698,12 +784,19 @@ impl App {
                 ],
             ),
             (
+                "Purchase",
+                vec![
+                    ("d", "Download free album"),
+                    ("b", "Open in browser to buy"),
+                ],
+            ),
+            (
                 "Discover",
                 vec![("f", "Filter by genre"), ("s", "Sort by")],
             ),
             (
                 "General",
-                vec![("/", "Search"), ("?", "Toggle help"), ("q", "Quit")],
+                vec![("/", "Search (opens Search tab)"), ("?", "Toggle help"), ("q", "Quit")],
             ),
         ];
 
