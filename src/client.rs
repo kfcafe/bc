@@ -1,6 +1,7 @@
 use anyhow::Result;
 use reqwest::{cookie::Jar, Client, Response, Url};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Clone)]
 pub struct BandcampClient {
@@ -19,6 +20,8 @@ impl BandcampClient {
         let http = Client::builder()
             .cookie_provider(jar.clone())
             .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
             .build()?;
         Ok(Self {
             http,
@@ -39,9 +42,12 @@ impl BandcampClient {
 
     /// Download a URL directly to a file on disk.
     pub async fn download_to_file(&self, url: &str, path: &std::path::Path) -> Result<()> {
-        let resp = self.http.get(url).send().await?.error_for_status()?;
-        let bytes = resp.bytes().await?;
-        std::fs::write(path, &bytes)?;
+        use tokio::io::AsyncWriteExt;
+        let mut resp = self.http.get(url).send().await?.error_for_status()?;
+        let mut file = tokio::fs::File::create(path).await?;
+        while let Some(chunk) = resp.chunk().await? {
+            file.write_all(&chunk).await?;
+        }
         Ok(())
     }
 

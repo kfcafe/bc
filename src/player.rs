@@ -81,22 +81,31 @@ impl Player {
         Ok(())
     }
 
+    /// Fetch all playback properties in a single IPC connection (instead of 4).
     pub fn get_now_playing(&self) -> Option<NowPlaying> {
         if self.process.is_none() {
             return None;
         }
-        let title = send_ipc_command(&serde_json::json!({"command": ["get_property", "media-title"]}))
-            .ok()
-            .and_then(|v| v["data"].as_str().map(|s| s.to_string()));
-        let position = send_ipc_command(&serde_json::json!({"command": ["get_property", "time-pos"]}))
-            .ok()
-            .and_then(|v| v["data"].as_f64());
-        let duration = send_ipc_command(&serde_json::json!({"command": ["get_property", "duration"]}))
-            .ok()
-            .and_then(|v| v["data"].as_f64());
-        let paused = send_ipc_command(&serde_json::json!({"command": ["get_property", "pause"]}))
-            .ok()
-            .and_then(|v| v["data"].as_bool())
+        let props = ["media-title", "time-pos", "duration", "pause"];
+        let results = batch_get_properties(&props).ok()?;
+
+        let title = results
+            .get(0)
+            .and_then(|v| v.as_ref())
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let position = results
+            .get(1)
+            .and_then(|v| v.as_ref())
+            .and_then(|v| v.as_f64());
+        let duration = results
+            .get(2)
+            .and_then(|v| v.as_ref())
+            .and_then(|v| v.as_f64());
+        let paused = results
+            .get(3)
+            .and_then(|v| v.as_ref())
+            .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
         Some(NowPlaying {
@@ -112,6 +121,37 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.stop().ok();
     }
+}
+
+/// Open one connection, send multiple get_property commands, and read all responses.
+fn batch_get_properties(properties: &[&str]) -> Result<Vec<Option<serde_json::Value>>> {
+    let mut stream = UnixStream::connect(IPC_PATH)?;
+    stream.set_read_timeout(Some(Duration::from_millis(500)))?;
+    stream.set_write_timeout(Some(Duration::from_millis(500)))?;
+
+    // Write all commands on one connection
+    for prop in properties {
+        let cmd = serde_json::json!({"command": ["get_property", prop]});
+        let mut msg = serde_json::to_string(&cmd)?;
+        msg.push('\n');
+        stream.write_all(msg.as_bytes())?;
+    }
+
+    // Read all responses
+    let reader = BufReader::new(&stream);
+    let mut results = Vec::new();
+    for line in reader.lines() {
+        let line = line?;
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&line) {
+            if parsed.get("data").is_some() || parsed.get("error").is_some() {
+                results.push(parsed.get("data").cloned());
+            }
+        }
+        if results.len() >= properties.len() {
+            break;
+        }
+    }
+    Ok(results)
 }
 
 fn send_ipc_command(cmd: &serde_json::Value) -> Result<serde_json::Value> {

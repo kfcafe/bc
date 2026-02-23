@@ -1,9 +1,22 @@
+use std::sync::LazyLock;
+
 use anyhow::Result;
 use scraper::{Html, Selector};
 
 use crate::client::BandcampClient;
 use crate::scrape::{extract_json_attr, select_text};
 use crate::types::{ArtistInfo, DiscographyItem};
+
+// Cached selectors for discography parsing
+static MUSIC_GRID_SEL: LazyLock<Selector> = LazyLock::new(|| {
+    Selector::parse("#music-grid li, .music-grid li, ol[data-initial-values] li").unwrap()
+});
+static DISC_TITLE_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("p.title, .title").unwrap());
+static DISC_LINK_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("a").unwrap());
+static DISC_IMG_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("img").unwrap());
 
 pub async fn get_artist_info(client: &BandcampClient, url: &str) -> Result<ArtistInfo> {
     let html_str = client.get(url).await?;
@@ -64,14 +77,9 @@ fn parse_discography(document: &Html, base_url: &str) -> Vec<DiscographyItem> {
     let base = base_url.trim_end_matches('/');
 
     // Try #music-grid first
-    let li_sel = Selector::parse("#music-grid li, .music-grid li, ol[data-initial-values] li").unwrap();
-    let title_sel = Selector::parse("p.title, .title").unwrap();
-    let link_sel = Selector::parse("a").unwrap();
-    let img_sel = Selector::parse("img").unwrap();
-
-    for li in document.select(&li_sel) {
+    for li in document.select(&MUSIC_GRID_SEL) {
         let title = li
-            .select(&title_sel)
+            .select(&DISC_TITLE_SEL)
             .next()
             .map(|e| e.text().collect::<String>().trim().to_string())
             .unwrap_or_default();
@@ -81,7 +89,7 @@ fn parse_discography(document: &Html, base_url: &str) -> Vec<DiscographyItem> {
         }
 
         let href = li
-            .select(&link_sel)
+            .select(&DISC_LINK_SEL)
             .next()
             .and_then(|e| e.value().attr("href"))
             .unwrap_or("");
@@ -100,7 +108,7 @@ fn parse_discography(document: &Html, base_url: &str) -> Vec<DiscographyItem> {
         .to_string();
 
         let image_url = li
-            .select(&img_sel)
+            .select(&DISC_IMG_SEL)
             .next()
             .and_then(|e| e.value().attr("src").or_else(|| e.value().attr("data-original")))
             .map(|s| s.to_string());

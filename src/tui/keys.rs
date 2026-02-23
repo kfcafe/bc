@@ -1,8 +1,11 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
+use std::time::{Duration, Instant};
 
 use super::app::{App, HomeTab, InputMode, View};
 use super::helpers::{jump_to_end, jump_to_start, move_list_cursor};
+
+const G_TIMEOUT: Duration = Duration::from_secs(1);
 
 impl App {
     pub(super) fn handle_key(&mut self, key: KeyEvent) {
@@ -31,15 +34,40 @@ impl App {
             KeyCode::Esc => {
                 self.input_mode = InputMode::Normal;
                 self.search_input.clear();
+                self.search_history_idx = None;
             }
             KeyCode::Enter => {
                 self.input_mode = InputMode::Normal;
+                self.search_history_idx = None;
             }
             KeyCode::Backspace => {
                 self.search_input.pop();
+                self.search_history_idx = None;
+            }
+            KeyCode::Up => {
+                if !self.search_history.is_empty() {
+                    let idx = match self.search_history_idx {
+                        Some(i) => i.saturating_sub(1),
+                        None => self.search_history.len() - 1,
+                    };
+                    self.search_history_idx = Some(idx);
+                    self.search_input = self.search_history[idx].clone();
+                }
+            }
+            KeyCode::Down => {
+                if let Some(i) = self.search_history_idx {
+                    if i + 1 < self.search_history.len() {
+                        self.search_history_idx = Some(i + 1);
+                        self.search_input = self.search_history[i + 1].clone();
+                    } else {
+                        self.search_history_idx = None;
+                        self.search_input.clear();
+                    }
+                }
             }
             KeyCode::Char(c) => {
                 self.search_input.push(c);
+                self.search_history_idx = None;
             }
             _ => {}
         }
@@ -103,7 +131,16 @@ impl App {
         match key.code {
             KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => {
                 self.pop_view();
+                self.help_scroll_offset = 0;
             }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.help_scroll_offset = self.help_scroll_offset.saturating_add(1);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.help_scroll_offset = self.help_scroll_offset.saturating_sub(1);
+            }
+            KeyCode::Char('g') => self.help_scroll_offset = 0,
+            KeyCode::Char('G') => self.help_scroll_offset = 30,
             _ => {}
         }
     }
@@ -129,11 +166,13 @@ impl App {
             }
             KeyCode::Char('G') => jump_to_end(&mut self.detail_track_state, track_count),
             KeyCode::Char('g') => {
-                if self.g_pressed {
-                    jump_to_start(&mut self.detail_track_state, track_count);
-                    self.g_pressed = false;
+                if let Some(t) = self.g_pressed_at {
+                    if t.elapsed() < G_TIMEOUT {
+                        jump_to_start(&mut self.detail_track_state, track_count);
+                    }
+                    self.g_pressed_at = None;
                 } else {
-                    self.g_pressed = true;
+                    self.g_pressed_at = Some(Instant::now());
                 }
             }
             KeyCode::Enter => {
@@ -179,7 +218,7 @@ impl App {
             _ => {}
         }
         if key.code != KeyCode::Char('g') {
-            self.g_pressed = false;
+            self.g_pressed_at = None;
         }
     }
 
@@ -204,11 +243,13 @@ impl App {
             }
             KeyCode::Char('G') => jump_to_end(&mut self.detail_disco_state, disco_count),
             KeyCode::Char('g') => {
-                if self.g_pressed {
-                    jump_to_start(&mut self.detail_disco_state, disco_count);
-                    self.g_pressed = false;
+                if let Some(t) = self.g_pressed_at {
+                    if t.elapsed() < G_TIMEOUT {
+                        jump_to_start(&mut self.detail_disco_state, disco_count);
+                    }
+                    self.g_pressed_at = None;
                 } else {
-                    self.g_pressed = true;
+                    self.g_pressed_at = Some(Instant::now());
                 }
             }
             KeyCode::Enter => {
@@ -226,7 +267,7 @@ impl App {
             _ => {}
         }
         if key.code != KeyCode::Char('g') {
-            self.g_pressed = false;
+            self.g_pressed_at = None;
         }
     }
 
@@ -246,11 +287,13 @@ impl App {
             }
             KeyCode::Char('G') => jump_to_end(&mut self.queue_state, len),
             KeyCode::Char('g') => {
-                if self.g_pressed {
-                    jump_to_start(&mut self.queue_state, len);
-                    self.g_pressed = false;
+                if let Some(t) = self.g_pressed_at {
+                    if t.elapsed() < G_TIMEOUT {
+                        jump_to_start(&mut self.queue_state, len);
+                    }
+                    self.g_pressed_at = None;
                 } else {
-                    self.g_pressed = true;
+                    self.g_pressed_at = Some(Instant::now());
                 }
             }
             KeyCode::Enter => {
@@ -258,7 +301,7 @@ impl App {
                     self.play_queue_index(idx);
                 }
             }
-            KeyCode::Char('d') | KeyCode::Delete => {
+            KeyCode::Char('x') | KeyCode::Delete => {
                 if let Some(idx) = self.queue_state.selected() {
                     self.queue.remove(idx);
                     if self.queue.is_empty() {
@@ -279,7 +322,7 @@ impl App {
             _ => {}
         }
         if key.code != KeyCode::Char('g') {
-            self.g_pressed = false;
+            self.g_pressed_at = None;
         }
     }
 
@@ -305,6 +348,7 @@ impl App {
                 self.home_tab = HomeTab::Search;
                 self.input_mode = InputMode::Search;
                 self.search_input.clear();
+                self.search_history_idx = None;
             }
             KeyCode::Tab => self.home_tab = self.home_tab.next(),
             KeyCode::BackTab => self.home_tab = self.home_tab.prev(),
@@ -322,13 +366,15 @@ impl App {
                 jump_to_end(state, len);
             }
             KeyCode::Char('g') => {
-                if self.g_pressed {
-                    let len = self.active_list_len();
-                    let state = self.active_list_state_mut();
-                    jump_to_start(state, len);
-                    self.g_pressed = false;
+                if let Some(t) = self.g_pressed_at {
+                    if t.elapsed() < G_TIMEOUT {
+                        let len = self.active_list_len();
+                        let state = self.active_list_state_mut();
+                        jump_to_start(state, len);
+                    }
+                    self.g_pressed_at = None;
                 } else {
-                    self.g_pressed = true;
+                    self.g_pressed_at = Some(Instant::now());
                 }
             }
 
@@ -358,7 +404,7 @@ impl App {
         }
 
         if key.code != KeyCode::Char('g') {
-            self.g_pressed = false;
+            self.g_pressed_at = None;
         }
     }
 

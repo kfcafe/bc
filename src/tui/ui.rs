@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use ratatui::prelude::*;
 use ratatui::widgets::{
     Block, Borders, Clear, Gauge, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation,
@@ -112,16 +114,19 @@ impl App {
             .iter()
             .map(|a| {
                 let cat = a.category.as_deref().unwrap_or("");
-                let line = if cat.is_empty() {
-                    Line::from(Span::styled(&a.title, theme::item_primary()))
-                } else {
-                    Line::from(vec![
-                        Span::styled(format!(" {} ", cat), theme::tag()),
-                        Span::raw(" "),
-                        Span::styled(&a.title, theme::item_primary()),
-                    ])
-                };
-                ListItem::new(line)
+                let mut spans = Vec::new();
+                if !cat.is_empty() {
+                    spans.push(Span::styled(format!(" {} ", cat), theme::tag()));
+                    spans.push(Span::raw(" "));
+                }
+                spans.push(Span::styled(&a.title, theme::item_primary()));
+                if let Some(ref article_date) = a.date {
+                    spans.push(Span::styled(
+                        format!("  {}", article_date),
+                        theme::item_secondary(),
+                    ));
+                }
+                ListItem::new(Line::from(spans))
             })
             .collect();
 
@@ -157,12 +162,20 @@ impl App {
             genre_label, sort_label
         );
 
+        let now_url = self.now_playing_album_url.clone();
         let items: Vec<ListItem> = self
             .discover_items
             .iter()
             .map(|a| {
+                let is_playing = now_url.as_ref().map(|u| u == &a.url).unwrap_or(false);
+                let (prefix, name_style) = if is_playing {
+                    ("▶ ", theme::now_playing())
+                } else {
+                    ("", theme::item_primary())
+                };
                 let line = Line::from(vec![
-                    Span::styled(&a.name, theme::item_primary()),
+                    Span::styled(prefix, theme::now_playing()),
+                    Span::styled(&a.name, name_style),
                     Span::styled(" — ", theme::item_secondary()),
                     Span::styled(&a.artist.name, theme::item_secondary()),
                 ]);
@@ -293,15 +306,30 @@ impl App {
             return;
         }
 
+        let now_url = self.now_playing_album_url.clone();
         let items: Vec<ListItem> = self
             .collection_items
             .iter()
             .map(|a| {
-                ListItem::new(Line::from(vec![
-                    Span::styled(&a.name, theme::item_primary()),
+                let is_playing = now_url.as_ref().map(|u| u == &a.url).unwrap_or(false);
+                let (prefix, name_style) = if is_playing {
+                    ("▶ ", theme::now_playing())
+                } else {
+                    ("", theme::item_primary())
+                };
+                let mut spans = vec![
+                    Span::styled(prefix, theme::now_playing()),
+                    Span::styled(&a.name, name_style),
                     Span::styled(" — ", theme::item_secondary()),
                     Span::styled(&a.artist.name, theme::item_secondary()),
-                ]))
+                ];
+                if let Some(ref date) = a.release_date {
+                    spans.push(Span::styled(
+                        format!("  {}", date),
+                        theme::item_secondary(),
+                    ));
+                }
+                ListItem::new(Line::from(spans))
             })
             .collect();
 
@@ -334,15 +362,40 @@ impl App {
             return;
         }
 
+        let now_url = self.now_playing_album_url.clone();
         let items: Vec<ListItem> = self
             .wishlist_items
             .iter()
             .map(|a| {
-                ListItem::new(Line::from(vec![
-                    Span::styled(&a.name, theme::item_primary()),
+                let is_playing = now_url.as_ref().map(|u| u == &a.url).unwrap_or(false);
+                let (prefix, name_style) = if is_playing {
+                    ("▶ ", theme::now_playing())
+                } else {
+                    ("", theme::item_primary())
+                };
+                let mut spans = vec![
+                    Span::styled(prefix, theme::now_playing()),
+                    Span::styled(&a.name, name_style),
                     Span::styled(" — ", theme::item_secondary()),
                     Span::styled(&a.artist.name, theme::item_secondary()),
-                ]))
+                ];
+                if a.is_free {
+                    spans.push(Span::styled("  FREE ", theme::price_free()));
+                } else if let Some(price) = a.minimum_price {
+                    let currency = a.currency.as_deref().unwrap_or("USD");
+                    if price == 0.0 {
+                        spans.push(Span::styled(
+                            "  Name Your Price ",
+                            theme::price_nyp(),
+                        ));
+                    } else {
+                        spans.push(Span::styled(
+                            format!("  ${:.2} {} ", price, currency),
+                            theme::price_paid(),
+                        ));
+                    }
+                }
+                ListItem::new(Line::from(spans))
             })
             .collect();
 
@@ -608,6 +661,41 @@ impl App {
     }
 
     fn render_queue_view(&mut self, frame: &mut Frame, area: Rect) {
+        if self.queue.is_empty() {
+            let msg = Paragraph::new(vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    "  No tracks in queue",
+                    theme::item_secondary(),
+                )),
+                Line::from(""),
+                Line::from(vec![
+                    Span::styled("  Press ", theme::item_secondary()),
+                    Span::styled("a", theme::help_key()),
+                    Span::styled(" on an album to add all its tracks", theme::item_secondary()),
+                ]),
+                Line::from(vec![
+                    Span::styled("  Press ", theme::item_secondary()),
+                    Span::styled("Enter", theme::help_key()),
+                    Span::styled(" on a track to start playing", theme::item_secondary()),
+                ]),
+                Line::from(vec![
+                    Span::styled("  Press ", theme::item_secondary()),
+                    Span::styled("Esc", theme::help_key()),
+                    Span::styled(" to go back", theme::item_secondary()),
+                ]),
+            ])
+            .block(
+                Block::default()
+                    .title(" ♫ Queue ")
+                    .title_style(theme::title())
+                    .borders(Borders::ALL)
+                    .border_style(theme::border_active()),
+            );
+            frame.render_widget(msg, area);
+            return;
+        }
+
         let current_idx = self.queue.current_index();
 
         let items: Vec<ListItem> = self
@@ -724,6 +812,11 @@ impl App {
     }
 
     fn render_status_bar(&self, frame: &mut Frame, area: Rect) {
+        let g_pending = self
+            .g_pressed_at
+            .map(|t| t.elapsed() < Duration::from_secs(1))
+            .unwrap_or(false);
+
         let line = if self.input_mode == InputMode::Search {
             Line::from(vec![
                 Span::styled("  /", theme::search_active()),
@@ -734,6 +827,12 @@ impl App {
             Line::from(vec![
                 Span::styled("  ⟳ ", theme::loading()),
                 Span::styled(&self.status_msg, theme::loading()),
+            ])
+        } else if g_pending {
+            Line::from(vec![
+                Span::styled("  g", theme::help_key()),
+                Span::styled("…  ", theme::item_secondary()),
+                Span::styled(&self.status_msg, theme::status()),
             ])
         } else {
             Line::from(Span::styled(
@@ -779,7 +878,7 @@ impl App {
                 vec![
                     ("a", "Add to queue"),
                     ("Q", "Open queue view"),
-                    ("d", "Remove from queue (in queue view)"),
+                    ("x", "Remove from queue (in queue view)"),
                     ("c", "Clear queue (in queue view)"),
                 ],
             ),
@@ -824,14 +923,26 @@ impl App {
             lines.push(Line::from(""));
         }
 
-        let help = Paragraph::new(lines).block(
-            Block::default()
-                .title(" Help ")
-                .title_style(theme::title())
-                .borders(Borders::ALL)
-                .border_style(theme::border_active())
-                .style(Style::default().bg(theme::BG_POPUP)),
-        );
+        lines.push(Line::from(Span::styled(
+            "  j/k to scroll",
+            theme::item_secondary(),
+        )));
+
+        let content_height = lines.len() as u16;
+        let inner_height = popup_area.height.saturating_sub(2); // borders
+        let max_scroll = content_height.saturating_sub(inner_height);
+        let scroll_offset = self.help_scroll_offset.min(max_scroll);
+
+        let help = Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .title(" Help ")
+                    .title_style(theme::title())
+                    .borders(Borders::ALL)
+                    .border_style(theme::border_active())
+                    .style(Style::default().bg(theme::BG_POPUP)),
+            )
+            .scroll((scroll_offset, 0));
         frame.render_widget(help, popup_area);
     }
 

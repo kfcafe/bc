@@ -1,7 +1,9 @@
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode};
+use lru::LruCache;
 use ratatui::prelude::*;
 use ratatui::widgets::ListState;
+use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -149,6 +151,7 @@ pub(super) struct App {
     pub(super) client: BandcampClient,
     pub(super) status_msg: String,
     pub(super) now_playing_title: Option<String>,
+    pub(super) now_playing_album_url: Option<String>,
     pub(super) last_progress_check: Instant,
     pub(super) cached_position: Option<f64>,
     pub(super) cached_duration: Option<f64>,
@@ -169,8 +172,19 @@ pub(super) struct App {
     async_rx: mpsc::UnboundedReceiver<AsyncResult>,
     pub(super) loading: bool,
 
-    // g-key prefix for gg
-    pub(super) g_pressed: bool,
+    // LRU caches
+    pub(super) album_cache: LruCache<String, Album>,
+    pub(super) artist_cache: LruCache<String, ArtistInfo>,
+
+    // Search history
+    pub(super) search_history: Vec<String>,
+    pub(super) search_history_idx: Option<usize>,
+
+    // Help scroll
+    pub(super) help_scroll_offset: u16,
+
+    // g-key prefix for gg (with timeout)
+    pub(super) g_pressed_at: Option<Instant>,
 
     pub(super) should_quit: bool,
 }
@@ -216,6 +230,7 @@ impl App {
             client,
             status_msg: "Loading…".to_string(),
             now_playing_title: None,
+            now_playing_album_url: None,
             last_progress_check: Instant::now(),
             cached_position: None,
             cached_duration: None,
@@ -233,7 +248,15 @@ impl App {
             async_rx,
             loading: false,
 
-            g_pressed: false,
+            album_cache: LruCache::new(NonZeroUsize::new(20).unwrap()),
+            artist_cache: LruCache::new(NonZeroUsize::new(20).unwrap()),
+
+            search_history: Vec::new(),
+            search_history_idx: None,
+
+            help_scroll_offset: 0,
+
+            g_pressed_at: None,
 
             should_quit: false,
         })
@@ -388,6 +411,7 @@ impl App {
             self.loading = false;
             match result {
                 AsyncResult::AlbumLoaded(Ok(album)) => {
+                    self.album_cache.put(album.url.clone(), album.clone());
                     let track_count = album.tracks.len();
                     self.detail_album = Some(album);
                     self.detail_track_state = ListState::default();
@@ -401,6 +425,7 @@ impl App {
                     self.status_msg = format!("Album error: {}", e);
                 }
                 AsyncResult::ArtistLoaded(Ok(info)) => {
+                    self.artist_cache.put(info.url.clone(), info.clone());
                     let disco_count = info.discography.len();
                     self.detail_artist = Some(info);
                     self.detail_disco_state = ListState::default();
@@ -510,9 +535,27 @@ impl App {
 
     async fn load_initial_data(&mut self) {
         let default_params = DiscoverParams::default();
-        let (daily, discover) = tokio::join!(
-            scrape::daily::list_articles(&self.client, 1),
-            scrape::discover::discover(&self.client, &default_params),
+        let has_cookie = config::get_cookie().is_some();
+        let client = &self.client;
+
+        let (daily, discover, options, collection, wishlist) = tokio::join!(
+            scrape::daily::list_articles(client, 1),
+            scrape::discover::discover(client, &default_params),
+            scrape::discover::get_discover_options(client),
+            async {
+                if has_cookie {
+                    scrape::fan::get_collection(client).await
+                } else {
+                    Ok(vec![])
+                }
+            },
+            async {
+                if has_cookie {
+                    scrape::fan::get_wishlist(client).await
+                } else {
+                    Ok(vec![])
+                }
+            },
         );
 
         match daily {
@@ -523,6 +566,15 @@ impl App {
             Ok(result) => self.discover_items = result.items,
             Err(e) => self.status_msg = format!("Discover: {}", e),
         }
+        if let Ok(opts) = options {
+            self.discover_options = Some(opts);
+        }
+        if let Ok(items) = collection {
+            self.collection_items = items;
+        }
+        if let Ok(items) = wishlist {
+            self.wishlist_items = items;
+        }
 
         if !self.daily_articles.is_empty() {
             self.daily_state.select(Some(0));
@@ -530,24 +582,11 @@ impl App {
         if !self.discover_items.is_empty() {
             self.discover_state.select(Some(0));
         }
-
-        if let Ok(opts) = scrape::discover::get_discover_options(&self.client).await {
-            self.discover_options = Some(opts);
+        if !self.collection_items.is_empty() {
+            self.collection_state.select(Some(0));
         }
-
-        if config::get_cookie().is_some() {
-            if let Ok(items) = scrape::fan::get_collection(&self.client).await {
-                self.collection_items = items;
-                if !self.collection_items.is_empty() {
-                    self.collection_state.select(Some(0));
-                }
-            }
-            if let Ok(items) = scrape::fan::get_wishlist(&self.client).await {
-                self.wishlist_items = items;
-                if !self.wishlist_items.is_empty() {
-                    self.wishlist_state.select(Some(0));
-                }
-            }
+        if !self.wishlist_items.is_empty() {
+            self.wishlist_state.select(Some(0));
         }
 
         self.status_msg =
@@ -628,15 +667,37 @@ async fn run_app(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>) -> 
 
         // Dispatch pending actions as background tasks
         if let Some(url) = app.pending_album_url.take() {
-            app.loading = true;
-            app.status_msg = "Loading album…".to_string();
-            app.spawn_album_load(url);
+            if let Some(cached) = app.album_cache.get(&url).cloned() {
+                let track_count = cached.tracks.len();
+                app.detail_album = Some(cached);
+                app.detail_track_state = ListState::default();
+                if track_count > 0 {
+                    app.detail_track_state.select(Some(0));
+                }
+                app.push_view(View::AlbumDetail);
+                app.status_msg = "Enter play · a queue album · Esc back".to_string();
+            } else {
+                app.loading = true;
+                app.status_msg = "Loading album…".to_string();
+                app.spawn_album_load(url);
+            }
         }
 
         if let Some(url) = app.pending_artist_url.take() {
-            app.loading = true;
-            app.status_msg = "Loading artist…".to_string();
-            app.spawn_artist_load(url);
+            if let Some(cached) = app.artist_cache.get(&url).cloned() {
+                let disco_count = cached.discography.len();
+                app.detail_artist = Some(cached);
+                app.detail_disco_state = ListState::default();
+                if disco_count > 0 {
+                    app.detail_disco_state.select(Some(0));
+                }
+                app.push_view(View::ArtistDetail);
+                app.status_msg = "Enter open album · Esc back".to_string();
+            } else {
+                app.loading = true;
+                app.status_msg = "Loading artist…".to_string();
+                app.spawn_artist_load(url);
+            }
         }
 
         if let Some(url) = app.pending_play.take() {
@@ -665,7 +726,7 @@ async fn run_app(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>) -> 
         }
 
         // Poll terminal events (100ms timeout so we stay responsive)
-        if event::poll(Duration::from_millis(100))? {
+        if event::poll(Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
                 let was_search = app.input_mode == InputMode::Search;
                 let was_filter_genre = app.input_mode == InputMode::FilterGenre;
@@ -682,6 +743,13 @@ async fn run_app(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>) -> 
                     && key.code == KeyCode::Enter
                     && !search_text.is_empty()
                 {
+                    // Push to search history (deduplicate against last entry, cap at 10)
+                    if app.search_history.last() != Some(&search_text) {
+                        app.search_history.push(search_text.clone());
+                        if app.search_history.len() > 10 {
+                            app.search_history.remove(0);
+                        }
+                    }
                     app.loading = true;
                     app.status_msg = format!("Searching: {}…", search_text);
                     app.spawn_search(search_text);

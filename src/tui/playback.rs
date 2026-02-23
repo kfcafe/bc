@@ -62,6 +62,7 @@ impl App {
                 stream_url: t.stream_url.clone().unwrap(),
                 duration: t.duration,
                 album_name: Some(album.name.clone()),
+                album_url: Some(album.url.clone()),
             })
             .collect();
         let count = items.len();
@@ -86,6 +87,7 @@ impl App {
                 stream_url: t.stream_url.clone().unwrap(),
                 duration: t.duration,
                 album_name: Some(album.name.clone()),
+                album_url: Some(album.url.clone()),
             })
             .collect();
 
@@ -113,8 +115,10 @@ impl App {
         if let Some(item) = self.queue.jump(idx) {
             let title = format!("{} — {}", item.name, item.artist);
             let url = item.stream_url.clone();
+            let album_url = item.album_url.clone();
             if self.player.play(&url, Some(&title)).is_ok() {
                 self.now_playing_title = Some(title.clone());
+                self.now_playing_album_url = album_url;
                 self.status_msg = format!("▶ {}", title);
             }
         }

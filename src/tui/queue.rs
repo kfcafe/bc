@@ -6,6 +6,7 @@ pub struct QueueItem {
     pub stream_url: String,
     pub duration: Option<f64>,
     pub album_name: Option<String>,
+    pub album_url: Option<String>,
 }
 
 pub struct Queue {
