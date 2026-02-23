@@ -35,8 +35,10 @@ src/
 │   ├── fan.rs       # Parses fan collection/wishlist from data-blob
 │   └── tag.rs       # POSTs to /api/tag_search/2/related_tags
 └── tui/
-    ├── mod.rs
-    └── app.rs       # ratatui dashboard: Daily + Discover panels, search, playback
+    ├── mod.rs       # Public run() entry point
+    ├── app.rs       # App state, key handling, rendering, main event loop
+    ├── theme.rs     # Color constants + semantic style functions
+    └── queue.rs     # Playback queue (push, next, prev, jump, remove)
 ```
 
 ## How Bandcamp scraping works
@@ -58,7 +60,11 @@ There is no official API. All data comes from scraping HTML pages and hitting in
 
 - All scrapers take `&BandcampClient` and return `Result<T>` with types from `types.rs`
 - `scrape::mod.rs` has shared helpers: `extract_ld_json()`, `extract_json_attr()`, `select_text()`, `select_attr()`
-- The TUI uses a pending-action pattern: key handlers set `pending_play` or trigger `pending_search`, which the async event loop processes between frames
+- The TUI uses a view stack pattern: `view_stack: Vec<View>` tracks navigation (Home → AlbumDetail → etc). `push_view()` drills in, `pop_view()` goes back
+- Key handling is dispatched by current view + input mode (Normal, Search, FilterGenre, FilterSort)
+- Home view has 4 tabs (Daily, Discover, Collection, Wishlist) switched by Tab or number keys
+- The TUI uses a pending-action pattern: key handlers set `pending_play`, `pending_album_url`, or `pending_artist_url`, which the async event loop processes between frames
+- Playback progress is cached (updated every 500ms via IPC) and auto-advances the queue when a track ends
 - mpv is controlled via JSON IPC over a Unix socket at `/tmp/bc-mpv.sock`
 - mpv runs with `--really-quiet` and null stdio so it doesn't corrupt the TUI
 
@@ -68,7 +74,9 @@ There is no official API. All data comes from scraping HTML pages and hitting in
 
 **Add a new CLI command:** Add variant to `Commands` enum in `cli.rs`, add match arm in `run_command()`.
 
-**Add a new TUI keybinding:** Add to `handle_key()` in `tui/app.rs`. If it needs async work (network), set a pending field and handle it in the `run_app()` event loop.
+**Add a new TUI keybinding:** Add to the appropriate `handle_*_key()` method in `tui/app.rs` based on which view it applies to. If it needs async work (network), set a `pending_*` field and handle it in the `run_app()` event loop.
+
+**Add a new TUI view:** Add variant to `View` enum, add a `render_*()` method, add a `handle_*_key()` method, wire both into `render()` and `handle_key()` dispatch.
 
 ## Dependencies
 

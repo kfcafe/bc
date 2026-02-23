@@ -33,14 +33,68 @@ bc wishlist                      # View wishlist
 
 ## TUI Dashboard
 
-Launch with `bc` (no args):
+Launch with `bc` (no args). Full-featured Bandcamp browser with four tabs, drill-down views, a playback queue, and a live progress bar.
 
-- **Tab** — switch between Daily and Discover panels
-- **j/k** or **↑/↓** — scroll
-- **/** — search mode
-- **Enter** — open selected item
-- **p** — pause/resume playback
-- **q** — quit
+### Tabs
+
+| Key | Tab | Description |
+|-----|-----|-------------|
+| `1` | 📰 Daily | Bandcamp Daily articles |
+| `2` | 🔍 Discover | Browse by genre & sort, filter in-app |
+| `3` | 📦 Collection | Your purchased music (requires auth) |
+| `4` | 💜 Wishlist | Your wishlist (requires auth) |
+
+Switch tabs with **Tab** / **Shift+Tab** or press **1–4** directly.
+
+### Navigation (Vim-style)
+
+| Key | Action |
+|-----|--------|
+| `j` / `k` or `↑` / `↓` | Move up / down |
+| `gg` | Jump to top |
+| `G` | Jump to bottom |
+| `Ctrl+d` / `Ctrl+u` | Half-page down / up |
+| `Enter`, `l`, `→` | Open selected item |
+| `Esc`, `h`, `←` | Go back |
+
+### Playback & Queue
+
+| Key | Action |
+|-----|--------|
+| `p` | Play / pause |
+| `n` | Next track in queue |
+| `N` | Previous track in queue |
+| `a` | Add selected to queue |
+| `Q` | Open queue view |
+| `d` | Remove track (in queue view) |
+| `c` | Clear queue (in queue view) |
+
+The now-playing bar shows track name, elapsed/total time, and a live progress bar. Tracks auto-advance through the queue.
+
+### Discover Filtering
+
+While on the Discover tab:
+
+| Key | Action |
+|-----|--------|
+| `f` | Open genre filter popup |
+| `s` | Open sort popup |
+
+Select a genre/sort and press Enter to reload results.
+
+### Other
+
+| Key | Action |
+|-----|--------|
+| `/` | Search Bandcamp |
+| `?` | Show help overlay |
+| `q` | Quit |
+
+### Views
+
+- **Album Detail** — Opens when you select an album. Shows album info, tags, description on the left; tracklist on the right. Play individual tracks with Enter, queue the whole album with `a`.
+- **Artist Detail** — Opens when you select an artist/label from search. Shows bio and location on the left; discography on the right. Select a release and press Enter to open it.
+- **Queue** — Full-screen queue view. See all queued tracks, jump to any track with Enter, remove with `d`, clear with `c`.
 
 ## Authentication
 
