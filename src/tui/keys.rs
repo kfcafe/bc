@@ -1,0 +1,443 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::widgets::ListState;
+
+use super::app::{App, HomeTab, InputMode, View};
+use super::helpers::{jump_to_end, jump_to_start, move_list_cursor};
+
+impl App {
+    pub(super) fn handle_key(&mut self, key: KeyEvent) {
+        // Ctrl+C always quits
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            self.should_quit = true;
+            return;
+        }
+
+        match self.input_mode {
+            InputMode::Search => self.handle_search_key(key),
+            InputMode::FilterGenre => self.handle_filter_genre_key(key),
+            InputMode::FilterSort => self.handle_filter_sort_key(key),
+            InputMode::Normal => match self.current_view().clone() {
+                View::Help => self.handle_help_key(key),
+                View::AlbumDetail => self.handle_album_detail_key(key),
+                View::ArtistDetail => self.handle_artist_detail_key(key),
+                View::QueueView => self.handle_queue_key(key),
+                View::Home => self.handle_home_key(key),
+            },
+        }
+    }
+
+    fn handle_search_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.input_mode = InputMode::Normal;
+                self.search_input.clear();
+            }
+            KeyCode::Enter => {
+                self.input_mode = InputMode::Normal;
+            }
+            KeyCode::Backspace => {
+                self.search_input.pop();
+            }
+            KeyCode::Char(c) => {
+                self.search_input.push(c);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_filter_genre_key(&mut self, key: KeyEvent) {
+        let total = self
+            .discover_options
+            .as_ref()
+            .map(|o| o.genres.len() + 1)
+            .unwrap_or(1);
+
+        match key.code {
+            KeyCode::Esc => {
+                self.input_mode = InputMode::Normal;
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                move_list_cursor(&mut self.filter_state, total, 1);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                move_list_cursor(&mut self.filter_state, total, -1);
+            }
+            KeyCode::Enter => {
+                if let Some(idx) = self.filter_state.selected() {
+                    self.discover_genre_idx = idx;
+                }
+                self.input_mode = InputMode::Normal;
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_filter_sort_key(&mut self, key: KeyEvent) {
+        let total = self
+            .discover_options
+            .as_ref()
+            .map(|o| o.sort_bys.len())
+            .unwrap_or(1);
+
+        match key.code {
+            KeyCode::Esc => {
+                self.input_mode = InputMode::Normal;
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                move_list_cursor(&mut self.filter_state, total, 1);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                move_list_cursor(&mut self.filter_state, total, -1);
+            }
+            KeyCode::Enter => {
+                if let Some(idx) = self.filter_state.selected() {
+                    self.discover_sort_idx = idx;
+                }
+                self.input_mode = InputMode::Normal;
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_help_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => {
+                self.pop_view();
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_album_detail_key(&mut self, key: KeyEvent) {
+        let track_count = self
+            .detail_album
+            .as_ref()
+            .map(|a| a.tracks.len())
+            .unwrap_or(0);
+
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left => {
+                self.pop_view();
+            }
+            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char('?') => self.push_view(View::Help),
+            KeyCode::Char('j') | KeyCode::Down => {
+                move_list_cursor(&mut self.detail_track_state, track_count, 1);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                move_list_cursor(&mut self.detail_track_state, track_count, -1);
+            }
+            KeyCode::Char('G') => jump_to_end(&mut self.detail_track_state, track_count),
+            KeyCode::Char('g') => {
+                if self.g_pressed {
+                    jump_to_start(&mut self.detail_track_state, track_count);
+                    self.g_pressed = false;
+                } else {
+                    self.g_pressed = true;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(album) = &self.detail_album {
+                    if let Some(idx) = self.detail_track_state.selected() {
+                        if let Some(track) = album.tracks.get(idx) {
+                            if let Some(ref url) = track.stream_url {
+                                let title = format!("{} — {}", track.name, album.artist.name);
+                                if self.player.play(url, Some(&title)).is_ok() {
+                                    self.now_playing_title = Some(title.clone());
+                                    self.status_msg = format!("▶ {}", title);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            KeyCode::Char('a') => {
+                if let Some(album) = self.detail_album.clone() {
+                    let msg =
+                        format!("Queued {} tracks from {}", album.tracks.len(), album.name);
+                    self.enqueue_album(album);
+                    self.status_msg = msg;
+                }
+            }
+            KeyCode::Char('n') => self.play_next_in_queue(),
+            KeyCode::Char('N') => self.play_prev_in_queue(),
+            KeyCode::Char('p') => self.toggle_pause(),
+            _ => {}
+        }
+        if key.code != KeyCode::Char('g') {
+            self.g_pressed = false;
+        }
+    }
+
+    fn handle_artist_detail_key(&mut self, key: KeyEvent) {
+        let disco_count = self
+            .detail_artist
+            .as_ref()
+            .map(|a| a.discography.len())
+            .unwrap_or(0);
+
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left => {
+                self.pop_view();
+            }
+            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char('?') => self.push_view(View::Help),
+            KeyCode::Char('j') | KeyCode::Down => {
+                move_list_cursor(&mut self.detail_disco_state, disco_count, 1);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                move_list_cursor(&mut self.detail_disco_state, disco_count, -1);
+            }
+            KeyCode::Char('G') => jump_to_end(&mut self.detail_disco_state, disco_count),
+            KeyCode::Char('g') => {
+                if self.g_pressed {
+                    jump_to_start(&mut self.detail_disco_state, disco_count);
+                    self.g_pressed = false;
+                } else {
+                    self.g_pressed = true;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(artist) = &self.detail_artist {
+                    if let Some(idx) = self.detail_disco_state.selected() {
+                        if let Some(item) = artist.discography.get(idx) {
+                            self.pending_album_url = Some(item.url.clone());
+                        }
+                    }
+                }
+            }
+            KeyCode::Char('p') => self.toggle_pause(),
+            KeyCode::Char('n') => self.play_next_in_queue(),
+            KeyCode::Char('N') => self.play_prev_in_queue(),
+            _ => {}
+        }
+        if key.code != KeyCode::Char('g') {
+            self.g_pressed = false;
+        }
+    }
+
+    fn handle_queue_key(&mut self, key: KeyEvent) {
+        let len = self.queue.len();
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left => {
+                self.pop_view();
+            }
+            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char('?') => self.push_view(View::Help),
+            KeyCode::Char('j') | KeyCode::Down => {
+                move_list_cursor(&mut self.queue_state, len, 1);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                move_list_cursor(&mut self.queue_state, len, -1);
+            }
+            KeyCode::Char('G') => jump_to_end(&mut self.queue_state, len),
+            KeyCode::Char('g') => {
+                if self.g_pressed {
+                    jump_to_start(&mut self.queue_state, len);
+                    self.g_pressed = false;
+                } else {
+                    self.g_pressed = true;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(idx) = self.queue_state.selected() {
+                    self.play_queue_index(idx);
+                }
+            }
+            KeyCode::Char('d') | KeyCode::Delete => {
+                if let Some(idx) = self.queue_state.selected() {
+                    self.queue.remove(idx);
+                    if self.queue.is_empty() {
+                        self.queue_state.select(None);
+                    } else if idx >= self.queue.len() {
+                        self.queue_state.select(Some(self.queue.len() - 1));
+                    }
+                }
+            }
+            KeyCode::Char('c') => {
+                self.queue.clear();
+                self.queue_state.select(None);
+                self.status_msg = "Queue cleared".to_string();
+            }
+            KeyCode::Char('p') => self.toggle_pause(),
+            KeyCode::Char('n') => self.play_next_in_queue(),
+            KeyCode::Char('N') => self.play_prev_in_queue(),
+            _ => {}
+        }
+        if key.code != KeyCode::Char('g') {
+            self.g_pressed = false;
+        }
+    }
+
+    fn handle_home_key(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('d') => {
+                    self.move_active_cursor(10);
+                    return;
+                }
+                KeyCode::Char('u') => {
+                    self.move_active_cursor(-10);
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        match key.code {
+            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char('?') => self.push_view(View::Help),
+            KeyCode::Char('/') => {
+                self.input_mode = InputMode::Search;
+                self.search_input.clear();
+            }
+            KeyCode::Tab => self.home_tab = self.home_tab.next(),
+            KeyCode::BackTab => self.home_tab = self.home_tab.prev(),
+            KeyCode::Char('1') => self.home_tab = HomeTab::Daily,
+            KeyCode::Char('2') => self.home_tab = HomeTab::Discover,
+            KeyCode::Char('3') => self.home_tab = HomeTab::Collection,
+            KeyCode::Char('4') => self.home_tab = HomeTab::Wishlist,
+
+            KeyCode::Char('j') | KeyCode::Down => self.move_active_cursor(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_active_cursor(-1),
+            KeyCode::Char('G') => {
+                let len = self.active_list_len();
+                let state = self.active_list_state_mut();
+                jump_to_end(state, len);
+            }
+            KeyCode::Char('g') => {
+                if self.g_pressed {
+                    let len = self.active_list_len();
+                    let state = self.active_list_state_mut();
+                    jump_to_start(state, len);
+                    self.g_pressed = false;
+                } else {
+                    self.g_pressed = true;
+                }
+            }
+
+            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => self.open_selected(),
+
+            KeyCode::Char('p') => self.toggle_pause(),
+            KeyCode::Char('n') => self.play_next_in_queue(),
+            KeyCode::Char('N') => self.play_prev_in_queue(),
+
+            KeyCode::Char('a') => self.queue_selected(),
+            KeyCode::Char('Q') => self.push_view(View::QueueView),
+
+            KeyCode::Char('f') => {
+                if self.home_tab == HomeTab::Discover && self.discover_options.is_some() {
+                    self.filter_state.select(Some(self.discover_genre_idx));
+                    self.input_mode = InputMode::FilterGenre;
+                }
+            }
+            KeyCode::Char('s') => {
+                if self.home_tab == HomeTab::Discover && self.discover_options.is_some() {
+                    self.filter_state.select(Some(self.discover_sort_idx));
+                    self.input_mode = InputMode::FilterSort;
+                }
+            }
+
+            KeyCode::Esc => {
+                if self.showing_search {
+                    self.showing_search = false;
+                }
+            }
+
+            _ => {}
+        }
+
+        if key.code != KeyCode::Char('g') {
+            self.g_pressed = false;
+        }
+    }
+
+    // ── Cursor / List Helpers ─────────────────────────────
+
+    pub(super) fn active_list_len(&self) -> usize {
+        match self.home_tab {
+            HomeTab::Daily => self.daily_articles.len(),
+            HomeTab::Discover => {
+                if self.showing_search {
+                    self.search_results.len()
+                } else {
+                    self.discover_items.len()
+                }
+            }
+            HomeTab::Collection => self.collection_items.len(),
+            HomeTab::Wishlist => self.wishlist_items.len(),
+        }
+    }
+
+    pub(super) fn active_list_state_mut(&mut self) -> &mut ListState {
+        match self.home_tab {
+            HomeTab::Daily => &mut self.daily_state,
+            HomeTab::Discover => {
+                if self.showing_search {
+                    &mut self.search_state
+                } else {
+                    &mut self.discover_state
+                }
+            }
+            HomeTab::Collection => &mut self.collection_state,
+            HomeTab::Wishlist => &mut self.wishlist_state,
+        }
+    }
+
+    fn move_active_cursor(&mut self, delta: i32) {
+        let len = self.active_list_len();
+        let state = self.active_list_state_mut();
+        move_list_cursor(state, len, delta);
+    }
+
+    fn get_selected_url(&self) -> Option<String> {
+        match self.home_tab {
+            HomeTab::Daily => {
+                let idx = self.daily_state.selected()?;
+                Some(self.daily_articles.get(idx)?.url.clone())
+            }
+            HomeTab::Discover => {
+                if self.showing_search {
+                    let idx = self.search_state.selected()?;
+                    Some(self.search_results.get(idx)?.url.clone())
+                } else {
+                    let idx = self.discover_state.selected()?;
+                    Some(self.discover_items.get(idx)?.url.clone())
+                }
+            }
+            HomeTab::Collection => {
+                let idx = self.collection_state.selected()?;
+                Some(self.collection_items.get(idx)?.url.clone())
+            }
+            HomeTab::Wishlist => {
+                let idx = self.wishlist_state.selected()?;
+                Some(self.wishlist_items.get(idx)?.url.clone())
+            }
+        }
+    }
+
+    fn open_selected(&mut self) {
+        if let Some(url) = self.get_selected_url() {
+            if self.home_tab == HomeTab::Discover && self.showing_search {
+                if let Some(idx) = self.search_state.selected() {
+                    if let Some(r) = self.search_results.get(idx) {
+                        match r.result_type.as_str() {
+                            "artist" | "label" => {
+                                self.pending_artist_url = Some(url);
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            self.pending_album_url = Some(url);
+        }
+    }
+
+    fn queue_selected(&mut self) {
+        if let Some(url) = self.get_selected_url() {
+            self.pending_play = Some(format!("queue:{}", url));
+        }
+    }
+}

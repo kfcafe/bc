@@ -36,7 +36,11 @@ src/
 │   └── tag.rs       # POSTs to /api/tag_search/2/related_tags
 └── tui/
     ├── mod.rs       # Public run() entry point
-    ├── app.rs       # App state, key handling, rendering, main event loop
+    ├── app.rs       # App struct, enums (View/HomeTab/InputMode), constructor, data loading, main event loop
+    ├── keys.rs      # All handle_*_key() methods + cursor/list helpers
+    ├── ui.rs        # All render_*() methods (panels, detail views, overlays)
+    ├── playback.rs  # Playback logic: play/pause, queue integration, progress cache, auto-advance
+    ├── helpers.rs   # Free functions: move_list_cursor, jump_to_start/end, format_time, centered_rect
     ├── theme.rs     # Color constants + semantic style functions
     └── queue.rs     # Playback queue (push, next, prev, jump, remove)
 ```
